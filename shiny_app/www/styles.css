@@ -1,0 +1,28 @@
+.valuebox-subtext { font-size: 0.5em; }
+.valuebox-subtext-lg { font-size: 0.9rem; }
+.valuebox-title-subtext { font-size: 0.7em; }
+.value-box-value,
+.value-box-title {
+    display: block;
+}
+.bslib-card[data-full-screen='false'] .modebar-container {
+    display: none;
+}
+.bslib-grid > * {
+    height: 100%;
+}
+.bslib-grid .shiny-html-output,
+.bslib-grid .shiny-spinner-output-container,
+.bslib-grid .bslib-value-box {
+    height: 100%;
+}
+
+@media (max-width: 767.98px) {
+    .datepicker.dropdown-menu {
+        position: fixed !important;
+        top: 50% !important;
+        left: 50% !important;
+        transform: translate(-50%, -50%) !important;
+        margin: 0 !important;
+    }
+}

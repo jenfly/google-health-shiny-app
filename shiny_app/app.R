@@ -1,0 +1,418 @@
+library(shiny)
+library(bslib)
+library(cookies)
+library(later)
+library(glue)
+library(htmltools)
+
+source("R/time_utils.R",         local = T)
+source("R/session_crypto.R",     local = T)
+source("R/oauth.R",              local = T)
+source("R/mock_data.R",          local = T)
+source("R/google_health_api.R",  local = T)
+source("R/download_helpers.R",   local = T)
+source("R/metrics_helpers.R",    local = T)
+source("mod_metrics_display.R",  local = T)
+
+
+APP_CONFIG    <- Sys.getenv("APP_CONFIG", unset = "dev-offline")
+MOCK_LOCATION <- Sys.getenv("MOCK_LOCATION")
+CLIENT_ID     <- Sys.getenv("CLIENT_ID")
+CLIENT_SECRET <- Sys.getenv("CLIENT_SECRET")
+REDIRECT_URI  <- Sys.getenv("REDIRECT_URI")
+SCOPE         <- Sys.getenv("SCOPE")
+AUTH_URL      <- "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_URL     <- "https://oauth2.googleapis.com/token"
+USER_TZ       <- "America/Vancouver"
+
+# ---- UI ----
+ui <- add_cookie_handlers(
+    page_fillable(
+        title = "Fitbit Dashboard",
+        theme = bs_theme(version = 5),
+        tags$head(
+            tags$link(rel = "stylesheet", type = "text/css", href = "styles.css"),
+            tags$script(src = "app.js")
+        ),
+        uiOutput("header"),
+        uiOutput("content")
+    )
+)
+
+# ---- Server ----
+server <- function(input, output, session) {
+    token           <- reactiveVal(NULL)
+    date_range_mode <- reactiveVal("calendar")
+    week_start_day  <- reactiveVal("Sunday")
+    steps_goal      <- reactiveVal(NULL)
+    exercise_goal   <- reactiveVal(NULL)
+    
+    # Prefixed with the session token so concurrent sessions can be told apart in the shared shinyapps.io log stream.
+    auth_log <- function(text) {
+        message(glue("[auth:{session$token}] {text}"))
+    }
+    
+    #' Write Session Cookie And Verify It Landed
+    #'    Sets the encrypted refresh token cookie, then re-reads it after a short delay. get_cookie() only reflects a
+    #'    value the browser has actually sent back to the server, so this catches silent failures (blocked cookies,
+    #'    third-party cookie restrictions, etc.) that set_cookie() itself wouldn't surface.
+    #'
+    #' @param refresh_token_value - character, the OAuth2 refresh token
+    #'
+    #' @return NULL
+    write_session_cookie <- function(refresh_token_value) {
+        encrypted <- encrypt_refresh_token(refresh_token_value)
+        if (is.null(encrypted)) {
+            auth_log("write_session_cookie: encrypt_refresh_token returned NULL, skipping cookie write")
+            return(NULL)
+        }
+        
+        set_cookie("google_health_session", encrypted, expiration = 90)
+        
+        later(function() {
+            withReactiveDomain(session, {
+                isolate({
+                    saved <- get_cookie("google_health_session")
+                    if (identical(saved, encrypted)) {
+                        auth_log("write_session_cookie: verification after delay - match")
+                    } else {
+                        auth_log("write_session_cookie: verification after delay - MISMATCH/MISSING")
+                        showNotification(
+                            "Cookie failed to save - you'll likely be logged out on refresh.",
+                            type     = "error",
+                            duration = NULL
+                        )
+                    }
+                })
+            })
+        }, delay = 2)
+        
+        NULL
+    }
+    
+    observeEvent(get_cookie("google_health_session"), {
+        sid <- get_cookie("google_health_session")
+        
+        if (is.null(sid)) {
+            auth_log("cookie restore: no cookie found on load")
+            return(NULL)
+        }
+        
+        if (!is.null(token())) {
+            return(NULL)
+        }
+        
+        rt <- decrypt_refresh_token(sid)
+        if (is.null(rt)) {
+            auth_log("cookie restore: decrypt failed")
+            return(NULL)
+        }
+        
+        fresh <- refresh_token(rt)
+        if (is.null(fresh)) {
+            auth_log("cookie restore: refresh_token request failed")
+            return(NULL)
+        }
+        
+        auth_log("cookie restore: ok")
+        token(fresh)
+        
+        # Re-encrypt if Google rotated the refresh token.
+        if (!identical(fresh$refresh_token, rt)) {
+            auth_log("cookie restore: refresh token rotated, re-encrypting cookie")
+            write_session_cookie(fresh$refresh_token)
+        }
+    }, once = TRUE)
+    
+    observe({
+        query <- parseQueryString(session$clientData$url_search)
+        if (!is.null(query$code) && is.null(token())) {
+            auth_log("login redirect: code param detected, exchanging for tokens")
+            tok <- tryCatch(exchange_code(query$code), error = function(e) {
+                auth_log(glue("login redirect: exchange_code failed: {conditionMessage(e)}"))
+                NULL
+            })
+            if (!is.null(tok)) {
+                auth_log("login redirect: code exchange ok, setting token and cookie")
+                token(tok)
+                write_session_cookie(tok$refresh_token)
+            }
+        }
+    })
+    
+    # Placeholder token in offline mode so req(access_token()) isn't blocked.
+    access_token <- reactive({
+        if (identical(APP_CONFIG, "dev-offline")) {
+            "offline-mock-token"
+        } else {
+            req(token())
+            token()$access_token
+        }
+    })
+    
+    # Currently selected tab's time_frame - gates fetching in mod_metrics_display.R's progressive-loading observer.
+    active_tab <- reactive({
+        req(input$main_nav)
+        input$main_nav
+    })
+    
+    observeEvent(get_cookie("date_range_mode"), {
+        saved_mode <- get_cookie("date_range_mode")
+        if (!is.null(saved_mode) && (saved_mode %in% DATE_RANGE_MODES)) {
+            date_range_mode(saved_mode)
+        }
+    }, once = TRUE)
+
+    observeEvent(input$date_range_mode, {
+        req(input$date_range_mode)
+        date_range_mode(input$date_range_mode)
+        set_cookie("date_range_mode", input$date_range_mode, expiration = 365)
+    })
+
+    observeEvent(get_cookie("week_start_day"), {
+        saved_day <- get_cookie("week_start_day")
+        if (!is.null(saved_day) && (saved_day %in% WEEK_START_DAYS)) {
+            week_start_day(saved_day)
+        }
+    }, once = TRUE)
+
+    observeEvent(input$week_start_day, {
+        req(input$week_start_day)
+        week_start_day(input$week_start_day)
+        set_cookie("week_start_day", input$week_start_day, expiration = 365)
+    })
+
+    observeEvent(get_cookie("steps_goal"), {
+        saved_goal <- suppressWarnings(as.numeric(get_cookie("steps_goal")))
+        if (length(saved_goal) > 0 && !is.na(saved_goal)) {
+            steps_goal(saved_goal)
+        }
+    }, once = TRUE)
+
+    observeEvent(get_cookie("exercise_goal"), {
+        saved_goal <- suppressWarnings(as.numeric(get_cookie("exercise_goal")))
+        if (length(saved_goal) > 0 && !is.na(saved_goal)) {
+            exercise_goal(saved_goal)
+        }
+    }, once = TRUE)
+
+    # Goal inputs allow a blank value (no goal, no reference line - see build_steps_plot()/build_activity_days_plot()).
+    # A cleared numericInput reaches the server as NA (not NULL), so ignoreNULL's default (which would otherwise only
+    # skip the observer's own creation-time NULL, before the settings popover has rendered) still applies here
+    # without needing to be turned off.
+    observeEvent(input$steps_goal, {
+        if (is.na(input$steps_goal)) {
+            steps_goal(NULL)
+            remove_cookie("steps_goal")
+        } else {
+            steps_goal(input$steps_goal)
+            set_cookie("steps_goal", as.character(input$steps_goal), expiration = 365)
+        }
+    })
+
+    observeEvent(input$exercise_goal, {
+        if (is.na(input$exercise_goal)) {
+            exercise_goal(NULL)
+            remove_cookie("exercise_goal")
+        } else {
+            exercise_goal(input$exercise_goal)
+            set_cookie("exercise_goal", as.character(input$exercise_goal), expiration = 365)
+        }
+    })
+
+    metrics_display_server("week_metrics",
+                           time_frame      = "week",
+                           access_token    = access_token,
+                           active_tab      = active_tab,
+                           date_range_mode = date_range_mode,
+                           week_start_day  = week_start_day,
+                           steps_goal      = steps_goal,
+                           exercise_goal   = exercise_goal)
+    metrics_display_server("month_metrics",
+                           time_frame      = "month",
+                           access_token    = access_token,
+                           active_tab      = active_tab,
+                           date_range_mode = date_range_mode,
+                           week_start_day  = week_start_day,
+                           steps_goal      = steps_goal,
+                           exercise_goal   = exercise_goal)
+    metrics_display_server("year_metrics",
+                           time_frame      = "year",
+                           access_token    = access_token,
+                           active_tab      = active_tab,
+                           date_range_mode = date_range_mode,
+                           week_start_day  = week_start_day,
+                           steps_goal      = steps_goal,
+                           exercise_goal   = exercise_goal)
+    metrics_display_server("custom_metrics",
+                           time_frame      = "custom",
+                           access_token    = access_token,
+                           active_tab      = active_tab,
+                           date_range_mode = date_range_mode,
+                           week_start_day  = week_start_day,
+                           steps_goal      = steps_goal,
+                           exercise_goal   = exercise_goal)
+    
+    output$header <- renderUI({
+        show_settings <- identical(APP_CONFIG, "dev-offline") || !is.null(token())
+
+        # Week start only affects "week"'s calendar-mode boundary (see calc_start_date()), so disable it in lookback
+        # mode rather than leaving a setting on screen that has no effect.
+        week_start_input <- radioButtons(
+            "week_start_day",
+            label    = tooltip(
+                tagList("Week Start", icon("circle-info")),
+                "For the Week view in Calendar date range mode"
+            ),
+            choices  = setNames(WEEK_START_DAYS, WEEK_START_DAYS),
+            selected = week_start_day()
+        )
+        if (identical(date_range_mode(), "lookback")) {
+            week_start_input <- tagQuery(week_start_input)$find("input")$addAttrs(disabled = NA)$allTags()
+        }
+
+        tags$div(style = "display: flex; align-items: center; justify-content: space-between;",
+                 tags$h2("Fitbit", style = "margin: 0;"),
+                 if (show_settings) {
+                     popover(
+                         trigger = actionButton("settings_btn", label = NULL, icon = icon("gear"), class = "btn-sm btn-outline-secondary"),
+                         title   = "Settings",
+                         radioButtons(
+                             "date_range_mode",
+                             label    = "Date Range Mode",
+                             choices  = c("Calendar" = "calendar", "Lookback" = "lookback"),
+                             selected = date_range_mode()
+                         ),
+                         week_start_input,
+                         numericInput(
+                             "steps_goal",
+                             label = "Steps per Day Goal",
+                             value = steps_goal(),
+                             step  = 500,
+                             min   = 0
+                         ),
+                         numericInput(
+                             "exercise_goal",
+                             label = "Exercise Minutes per Day Goal",
+                             value = exercise_goal(),
+                             step  = 5,
+                             min   = 0
+                         ),
+                         if (!identical(APP_CONFIG, "dev-offline")) {
+                             tagList(
+                                 tags$hr(),
+                                 actionButton("logout", "Log out", class = "btn btn-sm btn-outline-secondary w-100")
+                             )
+                         }
+                     )
+                 }
+        )
+    })
+    
+    output$content <- renderUI({
+        if (!identical(APP_CONFIG, "dev-offline") && is.null(token())) {
+            tags$a(href = build_auth_url(), "Log in with Google", class = "btn btn-primary")
+        } else {
+            tagList(
+                navset_pill(
+                    id = "main_nav",
+                    nav_panel("Week",   value = "week",   metrics_display_ui("week_metrics",   "week")),
+                    nav_panel("Month",  value = "month",  metrics_display_ui("month_metrics",  "month")),
+                    nav_panel("Year",   value = "year",   metrics_display_ui("year_metrics",   "year")),
+                    nav_panel("Custom", value = "custom", metrics_display_ui("custom_metrics", "custom"))
+                ),
+                tags$hr(),
+                if (!identical(APP_CONFIG, "dev-offline")) {
+                    tagList(
+                        tags$h4("Download Data"),
+                        dateRangeInput(
+                            "download_date_range",
+                            label = "Date Range",
+                            start = default_download_start_date(),
+                            end   = local_today()
+                        ),
+                        div(class = "dropdown d-inline-block",
+                            tags$button(
+                                class            = "btn btn-primary dropdown-toggle",
+                                type             = "button",
+                                `data-bs-toggle` = "dropdown",
+                                "aria-expanded"  = "false",
+                                "Download"
+                            ),
+                            tags$ul(class = "dropdown-menu",
+                                    tags$li(downloadLink("download_steps",                  "Steps",                     class = "dropdown-item")),
+                                    tags$li(downloadLink("download_exercise",               "Exercise",                  class = "dropdown-item")),
+                                    tags$li(downloadLink("download_resting_heart_rate",     "Resting Heart Rate",        class = "dropdown-item")),
+                                    tags$li(downloadLink("download_time_in_hr_zones",       "Time in Heart Rate Zones",  class = "dropdown-item")),
+                                    tags$li(downloadLink("download_total_calories",         "Total Calories",            class = "dropdown-item")),
+                                    tags$li(downloadLink("download_hr_zone_definitions",    "Heart Rate Zone Definitions", class = "dropdown-item"))
+                            )
+                        ),
+                        tags$br(), tags$br(), tags$br()
+                    )
+                }
+            )
+        }
+    })
+    
+    download_date_range <- function() input$download_date_range
+    live_access_token    <- function() token()$access_token
+    
+    output$download_steps <- make_download_handler(
+        fetch_fn     = get_daily_steps,
+        filename     = "daily_steps.csv",
+        label        = "steps data",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+    
+    output$download_exercise <- make_download_handler(
+        fetch_fn     = get_exercise_data,
+        filename     = "exercise_sessions.csv",
+        label        = "exercise sessions",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+    
+    output$download_resting_heart_rate <- make_download_handler(
+        fetch_fn     = get_daily_resting_heart_rate,
+        filename     = "resting_heart_rate.csv",
+        label        = "resting heart rate data",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+    
+    output$download_time_in_hr_zones <- make_download_handler(
+        fetch_fn     = get_daily_time_in_heart_rate_zones,
+        filename     = "time_in_heart_rate_zones.csv",
+        label        = "time in heart rate zones data",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+    
+    output$download_total_calories <- make_download_handler(
+        fetch_fn     = get_daily_total_calories,
+        filename     = "total_calories.csv",
+        label        = "total calories data",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+    
+    output$download_hr_zone_definitions <- make_download_handler(
+        fetch_fn     = get_daily_heart_rate_zone_definitions,
+        filename     = "heart_rate_zone_definitions.csv",
+        label        = "heart rate zone definitions",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+    
+    # A reload (rather than just clearing token()) ensures no stale OAuth redirect state lingers in the URL or
+    # reactive graph.
+    observeEvent(input$logout, {
+        auth_log("logout: removing session cookie")
+        remove_cookie("google_health_session")
+        session$reload()
+    })
+}
+
+shinyApp(ui, server)

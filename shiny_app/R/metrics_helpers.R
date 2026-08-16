@@ -1,0 +1,1067 @@
+library(lubridate)
+library(glue)
+library(dplyr)
+library(tidyr)
+library(plotly)
+library(reactable)
+library(stringr)
+library(purrr)
+library(tibble)
+library(bslib)
+
+# Requires R/time_utils.R to be sourced first (local_today()). Used by mod_metrics_display.R's
+# metrics_display_ui()/metrics_display_server().
+
+# Allowed values for the app-wide date_range_mode setting (app.R) - see calc_start_date() for semantics.
+DATE_RANGE_MODES <- c("calendar", "lookback")
+
+# Allowed values for the app-wide week_start_day setting (app.R) - see resolve_week_start_day().
+WEEK_START_DAYS <- c("Sunday", "Monday")
+
+# Exercise type groupings for the "Activity" value box's summary lines, in display order. Reorder, add, or remove
+# entries here to change the box's lines. The showcase plot stacks by individual raw exercise_type instead - see
+# build_activity_days_plot().
+# https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#Exercise.ExerciseType
+EXERCISE_TYPE_GROUPS <- list(
+    "walking"         = c("WALKING"),
+    "yoga/stretching" = c("YOGA", "YOGA_BIKRAM", "YOGA_HATHA", "YOGA_POWER", "YOGA_VINYASA", "STRETCHING"),
+    "elliptical"      = c("ELLIPTICAL")
+)
+
+# Optional display order for the "Heart Rate Zones" value box summary lines, e.g. c("PEAK", "VIGOROUS", "MODERATE",
+# "LIGHT") - these are the confirmed HeartRateZoneType values as of this writing. Zones not listed fall back to being
+# sorted by descending total time after the listed zones. Set to NULL to sort all zones by descending total time.
+HR_ZONE_ORDER <- c("MODERATE", "VIGOROUS", "PEAK")
+
+# Heart rate zones excluded from the "Heart Rate Zones" plot and summary.
+HR_ZONES_TO_EXCLUDE <- c("LIGHT")
+
+PLOT_AXIS_FONT_SIZE <- 10
+
+# Margins for showcase plots. Full screen gets room for the title and tick labels; small (non-full-screen) view hides
+# both, so its margin stays tight instead of leaving the reserved chrome space empty.
+SHOWCASE_MARGIN_FULL_SCREEN <- list(t = 40, r = 20, b = 40, l = 50)
+SHOWCASE_MARGIN_SMALL       <- list(t = 4,  r = 4,  b = 4,  l = 4)
+
+# Explicit width (in ms, since these traces use a date-typed x-axis) for daily-cadence bar traces. Plotly infers bar
+# width from the spacing between data points, which collapses to a hairline when only one point is present (e.g.
+# viewing a week that starts today) - an explicit width sidesteps that regardless of point count.
+BAR_WIDTH_MS_DAY <- (0.7 * 24 * 60 * 60 * 1000)
+
+# Muted accent colors, one per single-series showcase plot.
+PLOT_COLOR_STEPS          <- "#6C8EAD"
+PLOT_COLOR_STEPS_GOAL     <- "#C17767"
+PLOT_COLOR_EXERCISE_GOAL  <- "#B08D57"
+PLOT_COLOR_RESTING_HR     <- "#B97375"
+PLOT_COLOR_TOTAL_CALORIES <- "#5E8C82"
+
+# Maps HR_ZONE_ORDER values to colors, light to dark by intensity. Zones absent from this map fall back to plotly's
+# default color cycling.
+HR_ZONE_COLORS <- c(
+    MODERATE = "#D4A373",
+    VIGOROUS = "#BC6C55",
+    PEAK     = "#8B4049"
+)
+
+# Muted color palette for individual exercise_type segments in the "Activity" showcase plot - see
+# build_activity_days_plot(). Spread across distinct hues (rather than variations on one or two hues) so adjacent
+# stack segments stay visually distinguishable while still reading as muted, not vivid. Recycled if more exercise
+# types are present than colors listed, since the set of types present in a given date range isn't known ahead of
+# time.
+ACTIVITY_TYPE_COLORS <- c(
+    "#6E977C",
+    "#8C6849",
+    "#6E8CA0",
+    "#C1785F",
+    "#9B6B9E",
+    "#C2A45A",
+    "#5B8C87",
+    "#C97B94"
+)
+
+
+#' Resolve Week Start Day To lubridate's Integer Convention
+#'    Case-insensitive match against full or abbreviated day names (e.g. "Sunday", "Sun"). Falls back to Sunday with a
+#'    console warning if day_name is empty or doesn't match a valid day.
+#'
+#' @param day_name - character, day of the week
+#'
+#' @return integer - lubridate week_start value (1 = Monday, ..., 7 = Sunday)
+resolve_week_start_day <- function(day_name) {
+    day_lookup <- c(
+        MON = 1, MONDAY    = 1,
+        TUE = 2, TUESDAY   = 2,
+        WED = 3, WEDNESDAY = 3,
+        THU = 4, THURSDAY  = 4,
+        FRI = 5, FRIDAY    = 5,
+        SAT = 6, SATURDAY  = 6,
+        SUN = 7, SUNDAY    = 7
+    )
+    
+    matched <- day_lookup[str_to_upper(day_name)]
+
+    if (is.na(matched)) {
+        warning(glue("week_start_day '{day_name}' is not a valid day of the week - defaulting to Sunday"))
+        return(7)
+    }
+    
+    unname(matched)
+}
+
+
+#' Calculate Time Frame Start Date
+#'    In "calendar" mode, snaps to the calendar boundary containing end_date (week start day comes from
+#'    week_start_day - see resolve_week_start_day()). In "lookback" mode, returns a trailing period of the same length
+#'    ending at end_date instead - computed via shift_period() rather than a fixed day count, so nav_prev/nav_next
+#'    (which also use shift_period()) page by exactly this same length and stay contiguous window to window.
+#'
+#' @param end_date - Date, the end of the time frame
+#' @param time_frame - one of "week", "month", "year"
+#' @param date_range_mode - one of "calendar", "lookback"
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when time_frame is
+#'   "week" and date_range_mode is "calendar"
+#'
+#' @return Date
+calc_start_date <- function(end_date, time_frame, date_range_mode, week_start_day) {
+    if (identical(date_range_mode, "lookback")) {
+        return(shift_period(end_date, time_frame, -1) + days(1))
+    }
+
+    switch(time_frame,
+           week  = floor_date(end_date, unit = "week", week_start = resolve_week_start_day(week_start_day)),
+           month = floor_date(end_date, unit = "month"),
+           year  = floor_date(end_date, unit = "year"),
+           stop(glue("Unknown time_frame: {time_frame}"))
+    )
+}
+
+
+#' Calculate Full Time Frame Period End Date
+#'    Returns the uncapped end of the period (may be in the future).
+#'
+#' @param start_date - Date, the start of the time frame
+#' @param time_frame - one of "week", "month", "year"
+#'
+#' @return Date
+calc_full_period_end <- function(start_date, time_frame) {
+    switch(time_frame,
+           week  = start_date + days(6),
+           month = (start_date %m+% months(1)) - days(1),
+           year  = (start_date %m+% years(1)) - days(1),
+           stop(glue("Unknown time_frame: {time_frame}"))
+    )
+}
+
+
+#' Calculate Time Frame End Date
+#'    Returns the inclusive end of the period, capped at today.
+#'
+#' @param start_date - Date, the start of the time frame
+#' @param time_frame - one of "week", "month", "year"
+#'
+#' @return Date
+calc_end_date <- function(start_date, time_frame) {
+    min(calc_full_period_end(start_date, time_frame), local_today())
+}
+
+
+#' Shift Date By One Time Frame Period
+#'
+#' @param date - Date to shift
+#' @param time_frame - one of "week", "month", "year"
+#' @param direction - integer, 1 to move forward, -1 to move backward
+#'
+#' @return Date
+shift_period <- function(date, time_frame, direction) {
+    switch(time_frame,
+           week  = date + days(7 * direction),
+           month = date %m+% months(direction),
+           year  = date %m+% years(direction),
+           stop(glue("Unknown time_frame: {time_frame}"))
+    )
+}
+
+
+#' Calculate Year View Month Grid
+#'    The full calendar months shown in the "year" view's showcase plots. In "calendar" mode, always all 12 months of
+#'    the year starting at `period_start`, future months included as gaps. In "lookback" mode, `period_start` is a
+#'    trailing-year window's start and may fall mid-month - that leading partial month is discarded, so the grid
+#'    starts at the next full month and runs through `period_end`'s month, kept even when that trailing month is
+#'    itself partial.
+#'
+#' @param period_start - Date, the period's start (first of month for "calendar", may be mid-month for "lookback")
+#' @param period_end - Date, the period's end (only used in "lookback" mode)
+#' @param date_range_mode - one of "calendar", "lookback"
+#'
+#' @return Date vector - first-of-month dates, ascending
+calc_year_view_months <- function(period_start, period_end, date_range_mode) {
+    if (identical(date_range_mode, "lookback")) {
+        first_full_month <- if (day(period_start) == 1) {
+            period_start
+        } else {
+            floor_date(period_start, unit = "month") %m+% months(1)
+        }
+        seq(first_full_month, floor_date(period_end, unit = "month"), by = "month")
+    } else {
+        seq(period_start, by = "month", length.out = 12)
+    }
+}
+
+
+#' Format Year View Month Labels
+#'    Lookback mode's month grid can span 13 calendar months in edge cases (e.g. the rolling window's start already
+#'    lands on the 1st), which would repeat a bare month abbreviation - appending the year keeps every label unique.
+#'    Calendar mode is always exactly 12 distinct months, so a bare abbreviation is unambiguous.
+#'
+#' @param months - Date vector, first-of-month dates
+#' @param date_range_mode - one of "calendar", "lookback"
+#'
+#' @return character vector
+format_year_view_month_labels <- function(months, date_range_mode) {
+    if (identical(date_range_mode, "lookback")) {
+        format(months, "%b '%y")
+    } else {
+        format(months, "%b")
+    }
+}
+
+
+#' Format Actual Date Range As A Label
+#'    Shows the literal selected dates rather than a calendar-period name (e.g. "Jul 15 - Aug 14" instead of
+#'    "August"). Shared by the "custom" time frame and, in lookback mode, "month"/"year" - both need the real dates
+#'    since their range isn't calendar-aligned.
+#'
+#' @param start_date - Date
+#' @param end_date - Date
+#'
+#' @return character
+format_actual_date_range_label <- function(start_date, end_date) {
+    start_year   <- format(start_date, "%Y")
+    end_year     <- format(end_date, "%Y")
+    current_year <- format(local_today(), "%Y")
+    
+    start_part <- glue("{format(start_date, '%b')} {as.integer(format(start_date, '%d'))}")
+    end_part   <- glue("{format(end_date, '%b')} {as.integer(format(end_date, '%d'))}")
+    
+    if (start_year == end_year) {
+        if (start_year == current_year) {
+            glue("{start_part} - {end_part}")
+        } else {
+            glue("{start_part} - {end_part}, {end_year}")
+        }
+    } else {
+        glue("{start_part}, {start_year} - {end_part}, {end_year}")
+    }
+}
+
+
+#' Format Displayed Date Range Label
+#'    Builds the primary range label plus, for calendar-mode week/month, a secondary year label when the range's year
+#'    differs from the session start year. In lookback mode, "month" and "year" show the actual selected dates (via
+#'    format_actual_date_range_label()) instead of a bare month/year name, since the window isn't calendar-aligned and
+#'    a bare "August" or "2026" would misrepresent it; the secondary year line is suppressed in that case since the
+#'    dates already carry their own year info.
+#'
+#' @param start_date - Date, start of the displayed range
+#' @param end_date - Date, end of the displayed range
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "month" or "year")
+#'
+#' @return list with `primary` (character) and `year` (character or NULL)
+format_date_range <- function(start_date, end_date, time_frame, date_range_mode = "calendar") {
+    show_actual_dates <- (identical(date_range_mode, "lookback") && (time_frame %in% c("month", "year")))
+    
+    primary <- if (show_actual_dates) {
+        format_actual_date_range_label(start_date, end_date)
+    } else {
+        switch(time_frame,
+               week = {
+                   start_month <- format(start_date, "%b")
+                   end_month   <- format(end_date, "%b")
+                   start_day   <- as.integer(format(start_date, "%d"))
+                   end_day     <- as.integer(format(end_date, "%d"))
+                   
+                   if (start_month == end_month) {
+                       glue("{start_month} {start_day} - {end_day}")
+                   } else {
+                       glue("{start_month} {start_day} - {end_month} {end_day}")
+                   }
+               },
+               month  = format(end_date, "%B"),
+               year   = format(end_date, "%Y"),
+               custom = format_actual_date_range_label(start_date, end_date),
+               stop(glue("Unknown time_frame: {time_frame}"))
+        )
+    }
+    
+    year_differs <- (format(end_date, "%Y") != format(local_today(), "%Y"))
+    show_year    <- (!show_actual_dates && (time_frame %in% c("week", "month")) && year_differs)
+    
+    list(
+        primary = primary,
+        year    = if (show_year) format(end_date, "%Y") else NULL
+    )
+}
+
+
+#' Build Showcase Plot Chrome Layout Extras
+#'    Title, margin, dragmode, and hovermode shared by all showcase build_*_plot() functions. Full screen gets a real
+#'    title, generous margins, and interactive zoom/hover; small view blanks all of that (paired with fixedrange on
+#'    each axis) so the space is actually reclaimed, not just hidden.
+#'
+#' @param full_screen - logical, whether the value box is currently full screen
+#' @param plot_title - character, the plot's title text
+#'
+#' @return list with `title`, `margin`, `dragmode`, and `hovermode` layout components
+showcase_chrome <- function(full_screen, plot_title) {
+    list(
+        title     = list(text = if (full_screen) plot_title else "", font = list(size = PLOT_AXIS_FONT_SIZE)),
+        margin    = if (full_screen) SHOWCASE_MARGIN_FULL_SCREEN else SHOWCASE_MARGIN_SMALL,
+        dragmode  = if (full_screen) "zoom" else FALSE,
+        hovermode = if (full_screen) "closest" else FALSE
+    )
+}
+
+
+#' Build A "No Data" Placeholder Value Box
+#'    Used for a data type that hasn't synced for the selected period yet (e.g. API lag on today's reading), so the box
+#'    stays visible with an explanatory message instead of disappearing entirely.
+#'
+#' @param id - character, the value box's namespaced input id
+#' @param title - character, the value box's title
+#'
+#' @return bslib value_box
+build_no_data_value_box <- function(id, title) {
+    value_box(
+        id    = id,
+        title = title,
+        value = "No data",
+        "Not yet available for this period"
+    )
+}
+
+
+#' Build A Loading Placeholder Value Box
+#'    Shown while a box's stage hasn't been fetched yet - see mod_metrics_display.R's "Progressive loading" section.
+#'    Rendered directly (rather than relying on shinycssloaders' automatic busy-detection) so each box's loading state
+#'    is driven solely by whether its own data has arrived, not by whatever else happens to be computing on the page.
+#'
+#' @param id - character, the value box's namespaced input id
+#' @param title - character, the value box's title
+#'
+#' @return bslib value_box
+build_loading_value_box <- function(id, title) {
+    value_box(
+        id    = id,
+        title = title,
+        value = div(class = "spinner-border spinner-border-sm text-secondary", role = "status")
+    )
+}
+
+
+#' Humanize Raw API Enum Label
+#'    Used for both heart rate zones (e.g. "VIGOROUS") and exercise types (e.g. "YOGA_BIKRAM").
+#'
+#' @param label - character vector, raw enum value(s)
+#'
+#' @return character vector - e.g. "Vigorous", "Yoga Bikram"
+humanize_label <- function(label) {
+    label |>
+        str_to_lower() |>
+        str_replace_all("_", " ") |>
+        str_to_title()
+}
+
+
+#' Build Steps Bar Plot
+#'    Daily steps for "week"/"month"/"custom", or avg steps per day by month for "year". Includes a reference line at
+#'    steps_goal steps/day, omitted if steps_goal is NULL or NA.
+#'
+#' @param df - tibble with columns `date` and `steps`
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param steps_goal - numeric or NULL, daily steps goal for the reference line
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return plotly object
+build_steps_plot <- function(df, time_frame, date_range_mode, period_start, period_end, steps_goal, full_screen = FALSE) {
+    if (identical(time_frame, "year")) {
+        monthly_steps <- df |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month) |>
+            summarise(steps = mean(steps, na.rm = TRUE), .groups = "drop")
+        
+        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+        
+        plot_data <- full_months_grid |>
+            left_join(monthly_steps, by = "month") |>
+            arrange(month)
+        
+        # Numeric axis with a pinned range - a category axis would drop empty future months instead of showing them.
+        # Position in full_months_grid (not month()) drives the axis so lookback's non-Jan-Dec month order still maps
+        # correctly onto its own tick labels.
+        x_vals     <- match(plot_data$month, full_months_grid$month)
+        plot_title <- "Avg Steps per Day"
+        bar_width  <- NULL
+        x_axis     <- list(title          = "",
+                           tickmode       = "array",
+                           tickvals       = seq_along(full_months_grid$month),
+                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
+                           range          = c(0.5, length(full_months_grid$month) + 0.5),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    } else {
+        plot_data <- df |>
+            arrange(date)
+        
+        x_vals     <- plot_data$date
+        plot_title <- "Steps"
+        bar_width  <- BAR_WIDTH_MS_DAY
+        # Pad 12h on each side so edge bars aren't clipped.
+        x_axis     <- list(title          = "",
+                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
+                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    }
+    
+    chrome <- showcase_chrome(full_screen, plot_title)
+    
+    goal_shapes <- if (!is.null(steps_goal) && !is.na(steps_goal)) {
+        list(
+            list(
+                type = "line",
+                xref = "paper",
+                x0   = 0,
+                x1   = 1,
+                yref = "y",
+                y0   = steps_goal,
+                y1   = steps_goal,
+                line = list(color = PLOT_COLOR_STEPS_GOAL, width = 1)
+            )
+        )
+    } else {
+        list()
+    }
+    
+    plot_ly(x = x_vals, y = plot_data$steps) |>
+        add_trace(
+            type   = "bar",
+            name   = "Steps",
+            width  = bar_width,
+            marker = list(color = PLOT_COLOR_STEPS)
+        ) |>
+        layout(
+            title    = chrome$title,
+            xaxis    = x_axis,
+            yaxis    = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
+                            fixedrange = !full_screen),
+            margin    = chrome$margin,
+            dragmode  = chrome$dragmode,
+            hovermode = chrome$hovermode,
+            shapes    = goal_shapes
+        )
+}
+
+
+#' Build Resting Heart Rate Line Plot
+#'    Daily resting heart rate for "week"/"month"/"custom", shown as a line, or monthly averages for "year". Days with
+#'    no reading are left as gaps rather than zeroed, since a missing reading isn't a 0 bpm reading.
+#'
+#' @param df - tibble with columns `date` and `resting_heart_rate_bpm`
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return plotly object
+build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+    if (identical(time_frame, "year")) {
+        monthly_bpm <- df |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month) |>
+            summarise(resting_heart_rate_bpm = mean(resting_heart_rate_bpm, na.rm = TRUE), .groups = "drop")
+        
+        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+        
+        plot_data <- full_months_grid |>
+            left_join(monthly_bpm, by = "month") |>
+            arrange(month)
+        
+        x_vals     <- match(plot_data$month, full_months_grid$month)
+        y_vals     <- plot_data$resting_heart_rate_bpm
+        plot_title <- "Avg Resting Heart Rate"
+        x_axis     <- list(title          = "",
+                           tickmode       = "array",
+                           tickvals       = seq_along(full_months_grid$month),
+                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
+                           range          = c(0.5, length(full_months_grid$month) + 0.5),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    } else {
+        plot_data <- df |>
+            arrange(date)
+        
+        x_vals     <- plot_data$date
+        y_vals     <- plot_data$resting_heart_rate_bpm
+        plot_title <- "Resting Heart Rate"
+        x_axis     <- list(title          = "",
+                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
+                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    }
+    
+    chrome <- showcase_chrome(full_screen, plot_title)
+    
+    plot_ly(
+        x    = x_vals,
+        y    = y_vals,
+        type = "scatter",
+        mode = "lines+markers",
+        name = "Resting Heart Rate",
+        line   = list(color = PLOT_COLOR_RESTING_HR),
+        marker = list(color = PLOT_COLOR_RESTING_HR, size = 5)
+    ) |>
+        layout(
+            title    = chrome$title,
+            xaxis    = x_axis,
+            yaxis    = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
+                            fixedrange = !full_screen),
+            margin    = chrome$margin,
+            dragmode  = chrome$dragmode,
+            hovermode = chrome$hovermode
+        )
+}
+
+
+#' Build Time In Heart Rate Zones Stacked Bar Plot
+#'    Daily minutes per zone, stacked, for "week"/"month"/"custom", or monthly averages per zone for "year". Bar
+#'    hover text includes that day's (or, for "year", that month's averaged) bpm boundaries, since Karvonen-derived
+#'    thresholds can drift day to day - if `zone_defs` has no matching row, the boundary text is omitted rather than
+#'    showing NA.
+#'
+#' @param df - tibble with columns `date`, `heart_rate_zone`, `minutes`
+#' @param zone_defs - tibble with columns `date`, `heart_rate_zone`, `min_bpm`, `max_bpm`
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return plotly object
+build_time_in_hr_zones_plot <- function(df, zone_defs, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+    df <- df |>
+        filter(!(heart_rate_zone %in% HR_ZONES_TO_EXCLUDE))
+    
+    zone_defs <- zone_defs |>
+        filter(!(heart_rate_zone %in% HR_ZONES_TO_EXCLUDE))
+    
+    zones <- unique(df$heart_rate_zone)
+    
+    zone_order <- if (is.null(HR_ZONE_ORDER)) {
+        sort(zones)
+    } else {
+        c(HR_ZONE_ORDER[HR_ZONE_ORDER %in% zones], sort(zones[!(zones %in% HR_ZONE_ORDER)]))
+    }
+    
+    full_grid <- expand_grid(
+        date            = seq(period_start, min(period_end, local_today()), by = "day"),
+        heart_rate_zone = zones
+    )
+    
+    daily_minutes <- full_grid |>
+        left_join(df, by = c("date", "heart_rate_zone")) |>
+        mutate(minutes = coalesce(minutes, 0)) |>
+        left_join(zone_defs, by = c("date", "heart_rate_zone")) |>
+        arrange(date)
+    
+    if (identical(time_frame, "year")) {
+        monthly_minutes <- daily_minutes |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month, heart_rate_zone) |>
+            summarise(minutes = mean(minutes, na.rm = TRUE),
+                      min_bpm = round(mean(min_bpm, na.rm = TRUE)),
+                      max_bpm = round(mean(max_bpm, na.rm = TRUE)),
+                      .groups = "drop")
+        
+        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+        
+        plot_data <- expand_grid(month = full_months_grid$month, heart_rate_zone = zones) |>
+            left_join(monthly_minutes, by = c("month", "heart_rate_zone")) |>
+            mutate(minutes     = coalesce(minutes, 0),
+                   bpm_range   = ifelse((is.na(min_bpm) | is.na(max_bpm)), "",
+                                        glue("<br>{min_bpm}-{max_bpm} bpm avg")),
+                   hover_text  = glue("{format(month, '%b %Y')}<br>{humanize_label(heart_rate_zone)}: ",
+                                      "{round(minutes)} min{bpm_range}")) |>
+            arrange(month)
+        
+        x_vals     <- match(plot_data$month, full_months_grid$month)
+        plot_title <- "Avg Heart Rate Zones per Day"
+        x_axis     <- list(title          = "",
+                           tickmode       = "array",
+                           tickvals       = seq_along(full_months_grid$month),
+                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
+                           range          = c(0.5, length(full_months_grid$month) + 0.5),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    } else {
+        plot_data <- daily_minutes |>
+            mutate(bpm_range  = ifelse((is.na(min_bpm) | is.na(max_bpm)), "", glue("<br>{min_bpm}-{max_bpm} bpm")),
+                   hover_text = glue("{format(date, '%b %d, %Y')}<br>{humanize_label(heart_rate_zone)}: ",
+                                     "{round(minutes)} min{bpm_range}"))
+        
+        x_vals     <- plot_data$date
+        plot_title <- "Heart Rate Zones"
+        x_axis     <- list(title          = "",
+                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
+                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    }
+    
+    chrome <- showcase_chrome(full_screen, plot_title)
+    
+    plot_data <- plot_data |>
+        mutate(heart_rate_zone = factor(heart_rate_zone, levels = zone_order))
+    
+    plot_ly(
+        data          = plot_data,
+        x             = x_vals,
+        y             = ~minutes,
+        color         = ~heart_rate_zone,
+        colors        = HR_ZONE_COLORS,
+        type          = "bar",
+        text          = ~hover_text,
+        textposition  = "none",
+        hovertemplate = "%{text}<extra></extra>"
+    ) |>
+        layout(
+            title      = chrome$title,
+            xaxis      = x_axis,
+            yaxis      = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
+                              fixedrange = !full_screen),
+            margin     = chrome$margin,
+            dragmode   = chrome$dragmode,
+            hovermode  = chrome$hovermode,
+            barmode    = "stack",
+            showlegend = full_screen,
+            legend     = list(orientation = "h", xanchor = "center", x = 0.5, y = -0.15, yanchor = "top")
+        )
+}
+
+
+#' Build Total Calories Line Plot
+#'    Daily total calories burned for "week"/"month"/"custom", shown as a line, or avg kcal per day by month for
+#'    "year". Missing days (see get_daily_total_calories()) render as gaps rather than 0, matching the resting heart
+#'    rate plot's treatment of NA.
+#'
+#' @param df - tibble with columns `date` and `total_calories_kcal`
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return plotly object
+build_total_calories_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+    if (identical(time_frame, "year")) {
+        monthly_calories <- df |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month) |>
+            summarise(total_calories_kcal = mean(total_calories_kcal, na.rm = TRUE), .groups = "drop")
+        
+        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+        
+        plot_data <- full_months_grid |>
+            left_join(monthly_calories, by = "month") |>
+            arrange(month)
+        
+        x_vals     <- match(plot_data$month, full_months_grid$month)
+        plot_title <- "Avg Calories per Day"
+        x_axis     <- list(title          = "",
+                           tickmode       = "array",
+                           tickvals       = seq_along(full_months_grid$month),
+                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
+                           range          = c(0.5, length(full_months_grid$month) + 0.5),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    } else {
+        plot_data <- df |>
+            arrange(date)
+        
+        x_vals     <- plot_data$date
+        plot_title <- "Total Calories"
+        x_axis     <- list(title          = "",
+                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
+                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+    }
+    
+    chrome <- showcase_chrome(full_screen, plot_title)
+    
+    plot_ly(
+        x    = x_vals,
+        y    = plot_data$total_calories_kcal,
+        type = "scatter",
+        mode = "lines+markers",
+        name = "Total Calories",
+        line   = list(color = PLOT_COLOR_TOTAL_CALORIES),
+        marker = list(color = PLOT_COLOR_TOTAL_CALORIES, size = 5)
+    ) |>
+        layout(
+            title    = chrome$title,
+            xaxis    = x_axis,
+            yaxis    = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
+                            fixedrange = !full_screen),
+            margin    = chrome$margin,
+            dragmode  = chrome$dragmode,
+            hovermode = chrome$hovermode
+        )
+}
+
+
+#' Build Time In Heart Rate Zones Summary Lines
+#'    One line per zone present in `df` (after excluding HR_ZONES_TO_EXCLUDE), showing average time per day over the
+#'    range, ordered per HR_ZONE_ORDER.
+#'
+#' @param df - tibble with columns `heart_rate_zone` and `minutes`
+#' @param start_date - Date, inclusive start of the range
+#' @param end_date - Date, inclusive end of the range
+#'
+#' @return character vector - one formatted line per zone
+build_hr_zone_summary_lines <- function(df, start_date, end_date) {
+    zone_totals <- df |>
+        filter(!(heart_rate_zone %in% HR_ZONES_TO_EXCLUDE)) |>
+        group_by(heart_rate_zone) |>
+        summarise(total_minutes = sum(minutes, na.rm = TRUE), .groups = "drop")
+    
+    if (is.null(HR_ZONE_ORDER)) {
+        zone_totals <- zone_totals |>
+            arrange(desc(total_minutes))
+    } else {
+        ordered_zones   <- HR_ZONE_ORDER[HR_ZONE_ORDER %in% zone_totals$heart_rate_zone]
+        unordered_zones <- zone_totals |>
+            filter(!(heart_rate_zone %in% ordered_zones)) |>
+            arrange(desc(total_minutes)) |>
+            pull(heart_rate_zone)
+        
+        zone_totals <- zone_totals |>
+            mutate(heart_rate_zone = factor(heart_rate_zone, levels = c(ordered_zones, unordered_zones))) |>
+            arrange(heart_rate_zone) |>
+            mutate(heart_rate_zone = as.character(heart_rate_zone))
+    }
+    
+    days_in_range   <- as.integer(end_date - start_date) + 1
+    display_minutes <- (zone_totals$total_minutes / days_in_range)
+    
+    hours   <- display_minutes %/% 60
+    minutes <- round(display_minutes %% 60)
+    
+    zone_label <- humanize_label(zone_totals$heart_rate_zone)
+    
+    duration_label <- ifelse(
+        hours > 0,
+        glue("{hours} h {minutes} m"),
+        glue("{minutes} m")
+    )
+
+    zone_label[1] <- glue('<span class="valuebox-subtext-lg">{zone_label[1]}</span>')
+
+    as.character(glue("{duration_label} {zone_label}"))
+}
+
+
+#' Build Exercise Summary Table
+#'    Aggregates exercise sessions by exercise type. `days` counts distinct dates, not sessions.
+#'
+#' @param df - tibble of exercise sessions with columns `date`, `exercise_type`, `active_duration_min`, `steps`,
+#'   `avg_heart_rate_bpm`
+#'
+#' @return reactable htmlwidget
+build_exercise_table <- function(df) {
+    summary_data <- df |>
+        group_by(exercise_type) |>
+        summarise(
+            days           = n_distinct(date),
+            total_minutes  = sum(active_duration_min, na.rm = TRUE),
+            total_steps    = sum(steps, na.rm = TRUE),
+            avg_heart_rate = mean(avg_heart_rate_bpm, na.rm = TRUE),
+            .groups = "drop"
+        ) |>
+        mutate(avg_minutes_per_active_day = (total_minutes / days)) |>
+        arrange(desc(total_minutes)) |>
+        mutate(exercise_type = str_to_title(exercise_type))
+    
+    reactable(
+        summary_data,
+        columns = list(
+            exercise_type              = colDef(name = "Exercise Type"),
+            days                       = colDef(name = "Days"),
+            total_minutes              = colDef(name = "Total Minutes",      format = colFormat(digits = 0)),
+            avg_minutes_per_active_day = colDef(name = "Avg Min/Active Day", format = colFormat(digits = 1)),
+            total_steps                = colDef(name = "Total Steps",        format = colFormat(separators = TRUE)),
+            avg_heart_rate             = colDef(name = "Avg HR (bpm)",       format = colFormat(digits = 0))
+        ),
+        defaultSorted    = "total_minutes",
+        defaultSortOrder = "desc",
+        striped          = TRUE,
+        highlight        = TRUE,
+        compact          = TRUE,
+        pagination       = FALSE
+    )
+}
+
+
+#' Calculate Distinct Exercise Days For An Exercise Type Group
+#'
+#' @param df - tibble of exercise sessions with columns `date` and `exercise_type`
+#' @param types - character vector of exercise_type values to include
+#'
+#' @return integer - count of distinct exercise days
+calc_matching_days <- function(df, types) {
+    df |>
+        filter(exercise_type %in% types) |>
+        distinct(date) |>
+        NROW()
+}
+
+
+#' Calculate Average Days Per Week For An Exercise Type Group
+#'
+#' @param df - tibble of exercise sessions with columns `date` and `exercise_type`
+#' @param types - character vector of exercise_type values to include
+#' @param start_date - Date, inclusive start of the range
+#' @param end_date - Date, inclusive end of the range
+#'
+#' @return numeric - average distinct exercise days per 7-day week
+calc_avg_days_per_week <- function(df, types, start_date, end_date) {
+    matching_days  <- calc_matching_days(df, types)
+    days_in_range  <- as.integer(end_date - start_date) + 1
+    weeks_in_range <- (days_in_range / 7)
+    
+    (matching_days / weeks_in_range)
+}
+
+
+#' Calculate Average Active Days Per Week (Any Exercise Type)
+#'
+#' @param df - tibble of exercise sessions with column `date`
+#' @param start_date - Date, inclusive start of the range
+#' @param end_date - Date, inclusive end of the range
+#'
+#' @return numeric - average distinct exercise days per 7-day week, across any exercise type
+calc_avg_active_days_per_week <- function(df, start_date, end_date) {
+    active_days    <- n_distinct(df$date)
+    days_in_range  <- as.integer(end_date - start_date) + 1
+    weeks_in_range <- (days_in_range / 7)
+    
+    (active_days / weeks_in_range)
+}
+
+
+#' Build Activity Summary Values
+#'    Active-days rate across any exercise type, plus one line per EXERCISE_TYPE_GROUPS entry. For "week", these are
+#'    that week's raw day counts rather than averages. For other time frames, rates are averaged per 7-day week and
+#'    shown to 1 decimal place.
+#'
+#' @param df - tibble of exercise sessions with columns `date` and `exercise_type`
+#' @param start_date - Date, inclusive start of the range
+#' @param end_date - Date, inclusive end of the range
+#' @param time_frame - one of "week", "month", "year", "custom"
+#'
+#' @return list with `active_days` (character, the headline figure) and `group_lines` (character vector, one line
+#'   per EXERCISE_TYPE_GROUPS entry)
+build_activity_summary <- function(df, start_date, end_date, time_frame) {
+    if (identical(time_frame, "week")) {
+        active_days  <- as.character(n_distinct(df$date))
+        group_counts <- map_int(EXERCISE_TYPE_GROUPS, ~ calc_matching_days(df, .x))
+        group_lines  <- glue("{group_counts} {names(EXERCISE_TYPE_GROUPS)}")
+    } else {
+        active_days <- sprintf("%.1f", calc_avg_active_days_per_week(df, start_date, end_date))
+        group_rates <- map_dbl(EXERCISE_TYPE_GROUPS, ~ calc_avg_days_per_week(df, .x, start_date, end_date))
+        group_lines <- glue("{sprintf('%.1f', group_rates)} {names(EXERCISE_TYPE_GROUPS)}")
+    }
+    
+    list(active_days = active_days, group_lines = as.character(group_lines))
+}
+
+
+#' Build Activity Duration By Exercise Type Bar Plot
+#'    Segments are unmerged - "YOGA" and "STRETCHING" each get their own segment even though EXERCISE_TYPE_GROUPS
+#'    combines them for the value box summary lines. Includes a reference line at exercise_goal minutes/day, omitted
+#'    if exercise_goal is NULL or NA.
+#'
+#' @param df - tibble of exercise sessions with columns `date`, `exercise_type`, `active_duration_min`
+#' @param start_date - Date, inclusive start of the selected range
+#' @param end_date - Date, inclusive end of the selected range, capped at today
+#' @param period_end - Date, the full period's uncapped end
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param exercise_goal - numeric or NULL, daily exercise minutes goal for the reference line
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return plotly object
+build_activity_days_plot <- function(df, start_date, end_date, period_end, time_frame, date_range_mode, exercise_goal, full_screen = FALSE) {
+    daily_minutes <- df |>
+        group_by(date, exercise_type) |>
+        summarise(minutes = sum(active_duration_min, na.rm = TRUE), .groups = "drop")
+    
+    known_type_order <- unlist(EXERCISE_TYPE_GROUPS, use.names = FALSE)
+    types_in_data     <- unique(daily_minutes$exercise_type)
+    ordered_known     <- known_type_order[known_type_order %in% types_in_data]
+    ordered_other     <- sort(types_in_data[!(types_in_data %in% known_type_order)])
+    types_present     <- c(ordered_known, ordered_other)
+    
+    if (identical(time_frame, "year")) {
+        full_year_grid <- expand_grid(date = seq(start_date, end_date, by = "day"), exercise_type = types_present)
+        
+        daily_filled <- full_year_grid |>
+            left_join(daily_minutes, by = c("date", "exercise_type")) |>
+            mutate(minutes = coalesce(minutes, 0))
+        
+        monthly_minutes <- daily_filled |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month, exercise_type) |>
+            summarise(minutes = mean(minutes, na.rm = TRUE), .groups = "drop")
+        
+        full_months_grid <- tibble(month = calc_year_view_months(start_date, period_end, date_range_mode))
+        month_labels      <- format_year_view_month_labels(full_months_grid$month, date_range_mode)
+        
+        plot_data <- expand_grid(month = full_months_grid$month, exercise_type = types_present) |>
+            left_join(monthly_minutes, by = c("month", "exercise_type")) |>
+            mutate(minutes = coalesce(minutes, 0)) |>
+            arrange(month)
+        
+        x_vals     <- month_labels[match(plot_data$month, full_months_grid$month)]
+        plot_title <- "Avg Activity Minutes per Day"
+        bar_width  <- NULL
+        # Every month is guaranteed present (0-filled above), so a category axis is safe here and, unlike the
+        # numeric+ticktext approach used elsewhere, gives "x unified" hover a readable month label instead of a bare
+        # tick index.
+        x_axis     <- list(title          = "",
+                           type           = "category",
+                           categoryorder  = "array",
+                           categoryarray  = month_labels,
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+        
+        total_data <- plot_data |>
+            group_by(month) |>
+            summarise(total_minutes = sum(minutes, na.rm = TRUE), .groups = "drop") |>
+            arrange(month)
+        total_x <- month_labels[match(total_data$month, full_months_grid$month)]
+    } else {
+        full_days_grid <- tibble(date = seq(start_date, end_date, by = "day"))
+        
+        plot_data <- expand_grid(date = full_days_grid$date, exercise_type = types_present) |>
+            left_join(daily_minutes, by = c("date", "exercise_type")) |>
+            mutate(minutes = coalesce(minutes, 0)) |>
+            arrange(date)
+        
+        x_vals     <- plot_data$date
+        plot_title <- "Activity Minutes"
+        bar_width  <- BAR_WIDTH_MS_DAY
+        x_axis     <- list(title          = "",
+                           range          = c(format(as.POSIXct(start_date, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
+                                              format(as.POSIXct(period_end,  tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
+                           showticklabels = full_screen,
+                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+                           fixedrange     = !full_screen)
+        
+        total_data <- plot_data |>
+            group_by(date) |>
+            summarise(total_minutes = sum(minutes, na.rm = TRUE), .groups = "drop") |>
+            arrange(date)
+        total_x <- total_data$date
+    }
+    
+    chrome    <- showcase_chrome(full_screen, plot_title)
+    hovermode <- if (full_screen) "x unified" else FALSE
+    
+    type_labels  <- humanize_label(types_present)
+    colors_named <- setNames(
+        rep_len(ACTIVITY_TYPE_COLORS, length(types_present)),
+        type_labels
+    )
+    
+    plot_data$x_val <- x_vals
+    
+    goal_shapes <- if (!is.null(exercise_goal) && !is.na(exercise_goal)) {
+        list(
+            list(
+                type = "line",
+                xref = "paper",
+                x0   = 0,
+                x1   = 1,
+                yref = "y",
+                y0   = exercise_goal,
+                y1   = exercise_goal,
+                line = list(color = PLOT_COLOR_EXERCISE_GOAL, width = 1)
+            )
+        )
+    } else {
+        list()
+    }
+    
+    base_plot <- plot_ly() |>
+        add_trace(
+            data          = total_data,
+            x             = total_x,
+            y             = ~total_minutes,
+            type          = "scatter",
+            mode          = "markers",
+            marker        = list(opacity = 0),
+            name          = "Total",
+            showlegend    = FALSE,
+            hovertemplate = "Total: %{y:.0f} min<extra></extra>"
+        )
+    
+    # One explicit add_trace() per exercise type, with its color set directly via marker$color, rather than a single
+    # trace using the color/colors aesthetic - R's plotly package doesn't reliably honor a named discrete color
+    # vector there and silently falls back to its own default qualitative palette instead.
+    stacked_plot <- reduce(seq_along(types_present), function(acc, i) {
+        type_label <- type_labels[i]
+        type_data  <- plot_data |> filter(exercise_type == types_present[i])
+        
+        acc |>
+            add_trace(
+                data          = type_data,
+                x             = ~x_val,
+                y             = ~minutes,
+                type          = "bar",
+                name          = type_label,
+                marker        = list(color = colors_named[[type_label]]),
+                width         = bar_width,
+                hovertemplate = glue("{type_label}: %{{y:.0f}} min<extra></extra>")
+            )
+    }, .init = base_plot)
+    
+    stacked_plot |>
+        layout(
+            title      = chrome$title,
+            xaxis      = x_axis,
+            yaxis      = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
+                              fixedrange = !full_screen),
+            margin     = chrome$margin,
+            dragmode   = chrome$dragmode,
+            hovermode  = hovermode,
+            barmode    = "stack",
+            showlegend = full_screen,
+            legend     = list(orientation = "h", xanchor = "center", x = 0.5, y = -0.15, yanchor = "top"),
+            shapes     = goal_shapes
+        )
+}

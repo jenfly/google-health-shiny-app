@@ -1,0 +1,592 @@
+library(httr2)
+library(purrr)
+library(dplyr)
+library(tibble)
+library(lubridate)
+library(glue)
+
+# Requires APP_CONFIG and USER_TZ to be defined in the global environment, and R/mock_data.R to be sourced first for
+# offline mode.
+
+# `%||%` isn't in base R pre-4.4; define a fallback if needed.
+if (!exists("%||%")) {
+    `%||%` <- function(a, b) if (is.null(a)) b else a
+}
+
+# ---- Transport helpers ----
+
+#' Fetch Daily Rollup Data Points From The Google Health API
+#'    Shared transport for data types that only support `dailyRollUp` (steps, time-in-heart-rate-zone, total-calories,
+#'    etc). Splits [start_date, end_date] into <=chunk_days chunks, POSTs each with windowSizeDays = 1, and returns the
+#'    combined, unparsed `rollupDataPoints` across all chunks.
+#'
+#' @param access_token - character, OAuth2 bearer token
+#' @param data_type - character, the data type URL segment (e.g. "steps")
+#' @param start_date - Date, inclusive
+#' @param end_date - Date, inclusive
+#' @param chunk_days - integer, max days per request, default 90
+#'
+#' @return list - raw rollupDataPoints across all chunks
+fetch_rollup_points <- function(access_token, data_type, start_date, end_date, chunk_days = 90) {
+    chunk_starts <- seq(start_date, end_date, by = chunk_days)
+    chunks <- lapply(chunk_starts, function(cs) {
+        ce <- min(cs + chunk_days - 1, end_date)
+        list(start = cs, end = ce)
+    })
+    
+    url <- glue("https://health.googleapis.com/v4/users/me/dataTypes/{data_type}/dataPoints:dailyRollUp")
+    
+    fetch_chunk <- function(chunk) {
+        body <- list(
+            range = list(
+                start = list(
+                    date = list(
+                        year  = as.integer(format(chunk$start, "%Y")),
+                        month = as.integer(format(chunk$start, "%m")),
+                        day   = as.integer(format(chunk$start, "%d"))
+                    ),
+                    time = list(hours = 0, minutes = 0, seconds = 0, nanos = 0)
+                ),
+                end = list(
+                    date = list(
+                        year  = as.integer(format(chunk$end, "%Y")),
+                        month = as.integer(format(chunk$end, "%m")),
+                        day   = as.integer(format(chunk$end, "%d"))
+                    ),
+                    time = list(hours = 23, minutes = 59, seconds = 59, nanos = 0)
+                )
+            ),
+            windowSizeDays = 1
+        )
+        
+        req <- request(url) |>
+            req_method("POST") |>
+            req_auth_bearer_token(access_token) |>
+            req_headers(Accept = "application/json") |>
+            req_body_json(body) |>
+            req_retry(max_tries = 3, backoff = ~ 2)
+        
+        resp   <- req_perform(req)
+        parsed <- resp_body_json(resp)
+        
+        parsed$rollupDataPoints %||% list()
+    }
+    
+    map(chunks, fetch_chunk) |>
+        flatten()
+}
+
+
+#' Fetch Paginated Data Points From The Google Health API
+#'    Shared transport for data types queried via `list` or `reconcile`. Pages through page_token until exhausted,
+#'    retrying on 429/5xx with backoff honoring Retry-After. Guards against a non-advancing pageToken (observed on
+#'    `reconcile` for daily-heart-rate-zones) by stopping with a warning instead of looping forever, and hard-stops
+#'    after `max_pages` as a further safety net.
+#'
+#' @param access_token - character, OAuth2 bearer token
+#' @param url - character, the full dataPoints list/reconcile endpoint URL
+#' @param filter_expr - character, the `filter` query parameter
+#' @param page_size - integer, data points per page
+#' @param max_pages - integer, hard cap on pages fetched, default 200
+#' @param log_label - character or NULL, if set, logs each page via message()
+#'
+#' @return list - raw dataPoints across all pages
+fetch_paginated_points <- function(access_token, url, filter_expr, page_size, max_pages = 200, log_label = NULL) {
+    all_points      <- list()
+    page_token      <- NULL
+    prev_page_token <- NULL
+    page_count      <- 0
+    
+    repeat {
+        page_count <- page_count + 1
+        if (page_count > max_pages) {
+            stop(glue(
+                "fetch_paginated_points: exceeded {max_pages} pages for filter ",
+                "'{filter_expr}' without reaching the end of results - stopping ",
+                "to avoid an infinite loop."
+            ), call. = FALSE)
+        }
+        
+        req <- request(url) |>
+            req_auth_bearer_token(access_token) |>
+            req_headers(Accept = "application/json") |>
+            req_url_query(
+                filter    = filter_expr,
+                pageSize  = page_size,
+                pageToken = page_token
+            ) |>
+            req_retry(
+                max_tries    = 5,
+                is_transient = \(resp) resp_status(resp) == 429 || resp_status(resp) >= 500,
+                backoff      = \(n) min(60, 2^n + runif(1, 0, 1)),
+                after        = \(resp) {
+                    # httr2 requires a number or NA here, not NULL - NA falls through to the exponential `backoff`
+                    # above when the response has no Retry-After header.
+                    ra <- resp_header(resp, "Retry-After")
+                    if (is.null(ra)) NA else suppressWarnings(as.numeric(ra))
+                }
+            )
+        
+        resp <- req_perform(req)
+        body <- resp_body_json(resp)
+        
+        if (!is.null(log_label)) {
+            message(glue(
+                "{log_label}: page {page_count}, {length(body$dataPoints)} points this page, ",
+                "{length(all_points) + length(body$dataPoints)} points total so far"
+            ))
+        }
+        
+        all_points <- c(all_points, body$dataPoints)
+        
+        prev_page_token <- page_token
+        page_token       <- body$nextPageToken
+        
+        if (is.null(page_token)) break
+        
+        # Defensive guard against a non-advancing cursor - some gRPC-transcoded REST APIs can echo back an unchanged
+        # token on an empty trailing page instead of NULL.
+        if (identical(page_token, prev_page_token)) {
+            warning(glue(
+                "fetch_paginated_points: nextPageToken did not change between ",
+                "pages for filter '{filter_expr}' - stopping pagination early ",
+                "to avoid an infinite loop."
+            ), call. = FALSE)
+            break
+        }
+    }
+    
+    all_points
+}
+
+# ---- Data type fetchers ----
+
+#' Get Daily Step Counts From The Google Health API Over A Date Range
+#'
+#' @param access_token OAuth2 access token (character) with the googlehealth.activity_and_fitness read scope.
+#' @param start_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param end_date   Date or "YYYY-MM-DD" string, inclusive.
+#' @param chunk_days Max days per request. Defaults to 90, the API's cap.
+#'
+#' @return A tibble with columns `date` (Date) and `steps` (integer), one row per day in [start_date, end_date].
+get_daily_steps <- function(access_token, start_date, end_date, chunk_days = 90) {
+    start_date <- as.Date(start_date)
+    end_date <- as.Date(end_date)
+    
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+    
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_steps(start_date, end_date))
+    }
+    
+    points <- fetch_rollup_points(access_token, "steps", start_date, end_date, chunk_days)
+    
+    # civilStartTime.date is offset-naive {year, month, day} and already reflects the user's local calendar day - build
+    # the Date directly, don't parse it as UTC.
+    results <- map_dfr(points, function(p) {
+        d <- p$civilStartTime$date
+        tibble(
+            date  = as.Date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day)),
+            steps = as.integer(p$steps$countSum %||% 0)
+        )
+    })
+    
+    all_days <- tibble(date = seq(start_date, end_date, by = "day"))
+    all_days |>
+        left_join(results, by = "date") |>
+        mutate(steps = coalesce(steps, 0L)) |>
+        arrange(date)
+}
+
+
+#' Get Exercise Sessions From The Google Health API
+#'    Queries the `exercise` data type over a date range, chunking by the 90-day range cap and paginating by the
+#'    25-per-page cap. Retries on 429/5xx with backoff, honoring `Retry-After`; does not retry 401.
+#'
+#'    The `exercise` filter only supports `civil_start_time`, and Fitbit-sourced sessions report a "0s" UTC offset there
+#'    regardless of actual timezone. The query window is padded a day on each side to compensate, and each session's
+#'    date is instead computed from its physical `startTime` converted to `USER_TZ`.
+#'
+#' @param access_token OAuth2 bearer token string with the `activity_and_fitness` scope.
+#' @param start_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
+#' @param end_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
+#' @param page_size Integer. Data points per page. Default 25, the API max.
+#' @param max_range_days Integer. Days per chunk. Default 90, the API max.
+#'
+#' @return A tibble with one row per exercise session: `date`, `start_time_utc`, `exercise_type`, `active_duration_min`,
+#'   `steps`, `avg_heart_rate_bpm`.
+#'
+#' @seealso
+#' \url{https://developers.google.com/health/data-types},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/list}
+get_exercise_data <- function(access_token, start_date, end_date, page_size = 25, max_range_days = 90) {
+    
+    stopifnot(page_size <= 25)          # hard API max for `exercise`
+    stopifnot(max_range_days <= 90)     # hard API max query range for `exercise`
+    
+    start_date <- as_date(start_date)
+    end_date   <- as_date(end_date)
+    
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+    
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_exercise(start_date, end_date))
+    }
+    
+    # 401 isn't retried - refresh the token before calling this function, or catch httr2_http_401 around the call site
+    # and refresh-and-retry.
+    chunk_starts <- seq(start_date, end_date, by = max_range_days)
+    chunks <- lapply(chunk_starts, function(cs) {
+        list(start = cs, end = min(cs + max_range_days - 1, end_date))
+    })
+    
+    url <- "https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints"
+    
+    raw_points <- map(chunks, function(chunk) {
+        chunk_start_utc <- with_tz(
+            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            tzone = "UTC"
+        )
+        chunk_end_utc <- with_tz(
+            ymd_hms(paste(format(chunk$end, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            tzone = "UTC"
+        )
+        
+        # Padded a day on each side per the civil_start_time caveat above.
+        filter_expr <- sprintf(
+            'exercise.interval.civil_start_time >= "%s" AND exercise.interval.civil_start_time < "%s"',
+            format(chunk_start_utc - days(1), "%Y-%m-%dT%H:%M:%S"),
+            format(chunk_end_utc + days(1),   "%Y-%m-%dT%H:%M:%S")
+        )
+        
+        fetch_paginated_points(access_token, url, filter_expr, page_size)
+    }) |>
+        flatten()
+    
+    parse_duration_seconds <- function(dur_str) {
+        # Duration fields come back as e.g. "1234.5s"
+        if (is.null(dur_str)) return(NA_real_)
+        as.numeric(sub("s$", "", dur_str))
+    }
+    
+    parse_point <- function(pt) {
+        ex <- pt$exercise
+        if (is.null(ex)) return(NULL)
+        
+        session_start_utc <- ymd_hms(ex$interval$startTime, tz = "UTC")
+        session_date <- as_date(with_tz(session_start_utc, tzone = USER_TZ))
+        
+        tibble(
+            date                 = session_date,
+            start_time_utc       = session_start_utc,
+            exercise_type        = ex$exerciseType %||% NA_character_,
+            active_duration_min  = parse_duration_seconds(ex$activeDuration) / 60,
+            steps                = as.integer(ex$metricsSummary$steps %||% NA),
+            avg_heart_rate_bpm   = as.integer(ex$metricsSummary$averageHeartRateBeatsPerMinute %||% NA)
+        )
+    }
+    
+    # Zero-row template ensures consistent columns/types even with no results.
+    exercise_columns_template <- tibble(
+        date                 = as.Date(character()),
+        start_time_utc       = as.POSIXct(character(), tz = "UTC"),
+        exercise_type        = character(),
+        active_duration_min  = numeric(),
+        steps                = integer(),
+        avg_heart_rate_bpm   = integer()
+    )
+    
+    parsed_rows <- map(raw_points, parse_point) |>
+        compact()
+    
+    bind_rows(exercise_columns_template, parsed_rows) |>
+        # Drop duplicates from overlapping chunk windows; sessions are identified by start time + type.
+        distinct(start_time_utc, exercise_type, .keep_all = TRUE) |>
+        # Trim to the requested range using the local `date` column.
+        filter((date >= start_date) & (date <= end_date)) |>
+        arrange(start_time_utc)
+}
+
+
+#' Get Daily Resting Heart Rate From The Google Health API Over A Date Range
+#'    `daily-resting-heart-rate` is a Daily-kind data type - it only supports `list`/`reconcile`, not `dailyRollUp`, so
+#'    this pages through the `list` endpoint instead. Missing days are left as NA, not coalesced to 0 - no reading is
+#'    not the same as a 0 bpm reading.
+#'
+#' @param access_token OAuth2 access token (character) with the googlehealth.health_metrics_and_measurements read scope.
+#' @param start_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param end_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param page_size Integer. Data points per page. Default 25.
+#' @param chunk_days Integer. Days per query chunk. Default 90.
+#'
+#' @return A tibble with columns `date` (Date), `resting_heart_rate_bpm` (integer), and `calculation_method`
+#'   (character), one row per day with a recorded value in [start_date, end_date].
+#'
+#' @seealso
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#DailyRestingHeartRate},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/list}
+get_daily_resting_heart_rate <- function(access_token, start_date, end_date, page_size = 25, chunk_days = 90) {
+    start_date <- as_date(start_date)
+    end_date   <- as_date(end_date)
+    
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+    
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_resting_heart_rate(start_date, end_date))
+    }
+    
+    chunk_starts <- seq(start_date, end_date, by = chunk_days)
+    chunks <- lapply(chunk_starts, function(cs) {
+        list(start = cs, end = min(cs + chunk_days - 1, end_date))
+    })
+    
+    url <- "https://health.googleapis.com/v4/users/me/dataTypes/daily-resting-heart-rate/dataPoints"
+    
+    raw_points <- map(chunks, function(chunk) {
+        filter_expr <- sprintf(
+            'daily_resting_heart_rate.date >= "%s" AND daily_resting_heart_rate.date < "%s"',
+            format(chunk$start, "%Y-%m-%d"),
+            format(chunk$end + days(1), "%Y-%m-%d")
+        )
+        
+        fetch_paginated_points(access_token, url, filter_expr, page_size)
+    }) |>
+        flatten()
+    
+    parse_point <- function(pt) {
+        rhr <- pt$dailyRestingHeartRate
+        if (is.null(rhr)) return(NULL)
+        
+        d <- rhr$date
+        tibble(
+            date                   = as_date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day)),
+            resting_heart_rate_bpm = as.integer(rhr$beatsPerMinute),
+            calculation_method     = rhr$dailyRestingHeartRateMetadata$calculationMethod %||% NA_character_
+        )
+    }
+    
+    resting_hr_columns_template <- tibble(
+        date                   = as.Date(character()),
+        resting_heart_rate_bpm = integer(),
+        calculation_method     = character()
+    )
+    
+    parsed_rows <- map(raw_points, parse_point) |>
+        compact()
+    
+    bind_rows(resting_hr_columns_template, parsed_rows) |>
+        distinct(date, .keep_all = TRUE) |>
+        arrange(date)
+}
+
+
+#' Get Daily Time In Heart Rate Zones From The Google Health API Over A Date Range
+#'    `time-in-heart-rate-zone` only supports rollup/dailyRollUp (no `list`), so this always aggregates server-side.
+#'    Returned in long format - one row per date x zone - so missing zone/day combinations can be filled in
+#'    downstream as needed.
+#'
+#' @param access_token OAuth2 access token (character) with the googlehealth.activity_and_fitness read scope.
+#' @param start_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param end_date   Date or "YYYY-MM-DD" string, inclusive.
+#' @param chunk_days Max days per request. Defaults to 90, the API's cap.
+#'
+#' @return A tibble with columns `date` (Date), `heart_rate_zone` (character), and `minutes` (numeric), one row per
+#'   date/zone combination present in the response.
+#'
+#' @seealso
+#' \url{https://developers.google.com/health/reference/rest/v4/TimeInHeartRateZoneRollupValue},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/dailyRollUp}
+get_daily_time_in_heart_rate_zones <- function(access_token, start_date, end_date, chunk_days = 90) {
+    start_date <- as_date(start_date)
+    end_date   <- as_date(end_date)
+    
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+    
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_time_in_heart_rate_zones(start_date, end_date))
+    }
+    
+    points <- fetch_rollup_points(access_token, "time-in-heart-rate-zone", start_date, end_date, chunk_days)
+    
+    map_dfr(points, function(p) {
+        d     <- p$civilStartTime$date
+        date  <- as_date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day))
+        zones <- p$timeInHeartRateZone$timeInHeartRateZones
+        
+        if (is.null(zones) || length(zones) == 0) {
+            return(tibble(date = date, heart_rate_zone = character(), minutes = numeric()))
+        }
+        
+        map_dfr(zones, function(z) {
+            tibble(
+                date            = date,
+                heart_rate_zone = z$heartRateZone,
+                minutes         = as.numeric(sub("s$", "", z$duration)) / 60
+            )
+        })
+    }) |>
+        arrange(date, heart_rate_zone)
+}
+
+
+#' Get Daily Total Calories Burned From The Google Health API Over A Date Range
+#'    `total-calories` is a read-only derived data type (active energy + basal metabolic rate). Its `dailyRollUp` range
+#'    cap is 14 days, not the 90-day cap most other rollup types allow. Missing days are left as NA, not coalesced to 0
+#'    - unlike steps, a 0 kcal day isn't a plausible reading (basal metabolism alone accrues calories), so 0 would
+#'    misrepresent missing data as a real measurement.
+#'
+#' @param access_token OAuth2 access token (character) with the googlehealth.activity_and_fitness read scope.
+#' @param start_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param end_date   Date or "YYYY-MM-DD" string, inclusive.
+#' @param chunk_days Max days per request. Defaults to 14, the API's cap for this data type.
+#'
+#' @return A tibble with columns `date` (Date) and `total_calories_kcal` (numeric), one row per day in [start_date,
+#'   end_date].
+#'
+#' @seealso
+#' \url{https://developers.google.com/health/data-types/calories},
+#' \url{https://developers.google.com/health/reference/rest/v4/TotalCaloriesRollupValue}
+get_daily_total_calories <- function(access_token, start_date, end_date, chunk_days = 14) {
+    stopifnot(chunk_days <= 14)  # hard API max query range for `total-calories`
+    
+    start_date <- as.Date(start_date)
+    end_date   <- as.Date(end_date)
+    
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+    
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_total_calories(start_date, end_date))
+    }
+    
+    points <- fetch_rollup_points(access_token, "total-calories", start_date, end_date, chunk_days)
+    
+    results <- map_dfr(points, function(p) {
+        d <- p$civilStartTime$date
+        tibble(
+            date                 = as.Date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day)),
+            total_calories_kcal = as.numeric(p$totalCalories$kcalSum %||% NA)
+        )
+    })
+    
+    all_days <- tibble(date = seq(start_date, end_date, by = "day"))
+    all_days |>
+        left_join(results, by = "date") |>
+        arrange(date)
+}
+
+
+#' Get Daily Heart Rate Zone Definitions From The Google Health API Over A Date Range
+#'    `daily-heart-rate-zones` only supports `reconcile` (a GET method, not `list`/`dailyRollUp`). It returns each day's
+#'    zone bpm thresholds, computed from that day's Karvonen calculation - not a single static profile setting, so
+#'    thresholds can drift over time.
+#'
+#'    IMPORTANT: the `reconcile` filter on `.date` only supports GREATER_THAN_EQUALS and LESS_THAN comparators - not
+#'    LESS_THAN_EQUALS - so the upper bound must be the day after `chunk_end`, exclusive.
+#'
+#'    IMPORTANT: `reconcile` on this data type has been observed returning a non-advancing `nextPageToken` past the
+#'    second page (each chunk silently truncated to 50 points across every chunk tested, regardless of date range or
+#'    actual data volume) - a pagination bug in this endpoint, not in this function. The default `page_size` is set high
+#'    enough that a single 90-day chunk (at most 90 points, one per day) never needs a second page, sidestepping the bug
+#'    entirely. The 25-per-page cap documented by Google applies only to `exercise` and `sleep`; other data types,
+#'    including this one, allow up to 10000.
+#'
+#'    Each page fetched is still logged via message() (chunk range, page number, point counts), and pagination
+#'    hard-stops after 200 pages per chunk or a non-advancing pageToken, as a safety net in case a future date range or
+#'    chunk_days value does trigger paging.
+#'
+#' @param access_token OAuth2 access token (character) with the googlehealth.health_metrics_and_measurements read scope.
+#' @param start_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param end_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param page_size Integer. Data points per page. Default 1000 - see IMPORTANT note above; keep above chunk_days to
+#'   avoid paging.
+#' @param chunk_days Integer. Days per query chunk. Default 90.
+#'
+#' @return A tibble with columns `date` (Date), `heart_rate_zone` (character, one of "LIGHT", "MODERATE", "VIGOROUS",
+#'   "PEAK"), `min_bpm` (integer), and `max_bpm` (integer), one row per date/zone combination present in the response.
+#'
+#' @seealso
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#DailyHeartRateZones},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/reconcile}
+get_daily_heart_rate_zone_definitions <- function(access_token, start_date, end_date, page_size = 1000, chunk_days = 90) {
+    start_date <- as_date(start_date)
+    end_date   <- as_date(end_date)
+    
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+    
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_heart_rate_zone_definitions(start_date, end_date))
+    }
+    
+    chunk_starts <- seq(start_date, end_date, by = chunk_days)
+    chunks <- lapply(chunk_starts, function(cs) {
+        list(start = cs, end = min(cs + chunk_days - 1, end_date))
+    })
+    
+    url <- "https://health.googleapis.com/v4/users/me/dataTypes/daily-heart-rate-zones/dataPoints:reconcile"
+    
+    raw_points <- map(chunks, function(chunk) {
+        filter_expr <- sprintf(
+            'daily_heart_rate_zones.date >= "%s" AND daily_heart_rate_zones.date < "%s"',
+            format(chunk$start, "%Y-%m-%d"),
+            format(chunk$end + days(1), "%Y-%m-%d")
+        )
+        
+        fetch_paginated_points(
+            access_token,
+            url,
+            filter_expr,
+            page_size,
+            log_label = glue("get_daily_heart_rate_zone_definitions: chunk {chunk$start}-{chunk$end}")
+        )
+    }) |>
+        flatten()
+    
+    parse_point <- function(pt) {
+        dhz <- pt$dailyHeartRateZones
+        if (is.null(dhz)) return(NULL)
+        
+        d     <- dhz$date
+        date  <- as_date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day))
+        zones <- dhz$heartRateZones
+        
+        if (is.null(zones) || length(zones) == 0) {
+            return(tibble(date = date, heart_rate_zone = character(), min_bpm = integer(), max_bpm = integer()))
+        }
+        
+        map_dfr(zones, function(z) {
+            tibble(
+                date            = date,
+                heart_rate_zone = z$heartRateZoneType,
+                min_bpm         = as.integer(z$minBeatsPerMinute),
+                max_bpm         = as.integer(z$maxBeatsPerMinute)
+            )
+        })
+    }
+    
+    zone_def_columns_template <- tibble(
+        date            = as.Date(character()),
+        heart_rate_zone = character(),
+        min_bpm         = integer(),
+        max_bpm         = integer()
+    )
+    
+    parsed_rows <- map(raw_points, parse_point) |>
+        compact()
+    
+    bind_rows(zone_def_columns_template, parsed_rows) |>
+        distinct(date, heart_rate_zone, .keep_all = TRUE) |>
+        arrange(date, heart_rate_zone)
+}
