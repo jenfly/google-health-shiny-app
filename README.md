@@ -37,15 +37,12 @@ rsconnect::deployApp(appDir = "shiny_app", appName = "google-health-dashboard")
   [environment variables for dev-online](#6-point-the-app-at-the-tunnel-url-and-restart-r)
 - Launch the app with:
 ```
-# port is needed for dev-online
+# port must match NGROK_PORT (defaults to 8100 if NGROK_PORT is unset)
 shiny::runApp("shiny_app", port = 8100, launch.browser = T)
 ```
 
-Start the ngrok tunnel and leave running while testing.
-
-```
-ngrok http --domain=your-dev-domain.ngrok-free.dev 8100
-```
+The app starts the ngrok tunnel itself on launch (using `REDIRECT_URI`'s domain and `NGROK_PORT`) and stops it when
+the app stops - no need to run `ngrok` manually.
 
 ## Offline Development
 
@@ -178,15 +175,17 @@ Restart R so the env vars reload.
 shiny::runApp("shiny_app", port = 8100, launch.browser = T)
 ```
 
-A fixed port is required so the tunnel always points at the right place.
+A fixed port is required so the tunnel always points at the right place. The app starts and stops the ngrok tunnel
+itself (see `NGROK_PORT` below) - it doesn't need to be run manually.
 
-## 8. Start the ngrok tunnel
+## 8. (Optional) Set NGROK_PORT if not using 8100
 
-```bash
-ngrok http --domain=your-dev-domain.ngrok-free.dev 8100
+`NGROK_PORT` (in `.Renviron`) controls which local port the app tunnels - it defaults to `8100` if unset, and must
+match the `port` passed to `runApp()` above:
+
 ```
-
-Leave this running while testing.
+NGROK_PORT=8100
+```
 
 ## Notes
 

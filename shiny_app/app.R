@@ -8,6 +8,7 @@ library(htmltools)
 source("R/time_utils.R",         local = T)
 source("R/session_crypto.R",     local = T)
 source("R/oauth.R",              local = T)
+source("R/ngrok.R",              local = T)
 source("R/mock_data.R",          local = T)
 source("R/google_health_api.R",  local = T)
 source("R/download_helpers.R",   local = T)
@@ -24,6 +25,26 @@ SCOPE         <- Sys.getenv("SCOPE")
 AUTH_URL      <- "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL     <- "https://oauth2.googleapis.com/token"
 USER_TZ       <- "America/Vancouver"
+NGROK_PORT    <- Sys.getenv("NGROK_PORT", unset = "8100")
+
+# dev-online needs a stable HTTPS tunnel for the OAuth redirect - start it here instead of requiring it to be run
+# manually (see README's "ngrok Setup for Local OAuth Testing"). Run with a fixed `port` matching NGROK_PORT, e.g.
+# shiny::runApp("shiny_app", port = 8100, launch.browser = TRUE).
+ngrok_start_error <- NULL
+ngrok_process <- NULL
+if (identical(APP_CONFIG, "dev-online")) {
+    ngrok_process <- tryCatch(
+        start_ngrok_tunnel(extract_ngrok_domain(REDIRECT_URI), NGROK_PORT),
+        error = function(e) {
+            ngrok_start_error <<- conditionMessage(e)
+            NULL
+        }
+    )
+}
+
+onStop(function() {
+    stop_ngrok_tunnel(ngrok_process)
+})
 
 # ---- UI ----
 ui <- add_cookie_handlers(
@@ -310,7 +331,9 @@ server <- function(input, output, session) {
     })
     
     output$content <- renderUI({
-        if (!identical(APP_CONFIG, "dev-offline") && is.null(token())) {
+        if (!is.null(ngrok_start_error)) {
+            tags$p(style = "color: red;", glue("ngrok tunnel failed to start: {ngrok_start_error}"))
+        } else if (!identical(APP_CONFIG, "dev-offline") && is.null(token())) {
             tags$a(href = build_auth_url(), "Log in with Google", class = "btn btn-primary")
         } else {
             tagList(

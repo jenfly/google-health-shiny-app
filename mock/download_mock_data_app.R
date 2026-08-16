@@ -1,12 +1,11 @@
 library(shiny)
 library(glue)
-library(httr2)
-library(processx)
 library(here)
 library(later)
 
 source(here("shiny_app", "R", "time_utils.R"), local = TRUE)
 source(here("shiny_app", "R", "oauth.R"),      local = TRUE)
+source(here("shiny_app", "R", "ngrok.R"),      local = TRUE)
 source(here("mock", "download_mock_data.R"), local = TRUE)
 
 # Logs in with Google, starts an ngrok tunnel for the OAuth redirect, then calls download_mock_data(). The tunnel is
@@ -15,6 +14,8 @@ source(here("mock", "download_mock_data.R"), local = TRUE)
 # Requires ngrok on PATH with an authtoken configured, and REDIRECT_URI (.Renviron) pointing at the ngrok domain -
 # see README's "ngrok Setup for Local OAuth Testing". here() needs a project-root marker (.Rproj, .git, or an
 # empty .here file).
+#
+# NGROK_PORT (.Renviron, defaults to 8100) must match the port runApp() is started on.
 #
 # Usage:
 #   shiny::runApp(here::here("mock", "download_mock_data_app.R"), port = 8100, launch.browser = TRUE)
@@ -29,77 +30,7 @@ USER_TZ       <- "America/Vancouver"
 
 APP_CONFIG      <- "dev-online"
 MOCK_OUTPUT_DIR <- here("mock", "data")
-NGROK_PORT      <- 8100
-
-
-#' Extract The ngrok Domain From REDIRECT_URI
-#'    e.g. "https://foo.ngrok-free.dev/" -> "foo.ngrok-free.dev"
-#'
-#' @param redirect_uri - character, the app's REDIRECT_URI env var
-#'
-#' @return character
-extract_ngrok_domain <- function(redirect_uri) {
-    domain <- sub("^https?://", "", redirect_uri)
-    sub("/$", "", domain)
-}
-
-
-#' Start An ngrok Tunnel
-#'    Launches `ngrok http --domain=<domain> <port>` and polls ngrok's local API (127.0.0.1:4040) until the tunnel
-#'    is up or timeout_secs elapses.
-#'
-#' @param domain - character, the ngrok static domain (no scheme)
-#' @param port - integer, local port to tunnel
-#' @param timeout_secs - numeric, max seconds to wait, default 15
-#'
-#' @return processx::process
-start_ngrok_tunnel <- function(domain, port, timeout_secs = 15) {
-    ngrok_process <- process$new(
-        "ngrok",
-        c("http", glue("--domain={domain}"), as.character(port)),
-        stdout = "|",
-        stderr = "|"
-    )
-    
-    deadline <- (Sys.time() + timeout_secs)
-    repeat {
-        if (!ngrok_process$is_alive()) {
-            stop(glue(
-                "ngrok exited immediately - check the domain and authtoken. stderr: ",
-                "{paste(ngrok_process$read_all_error_lines(), collapse = ' ')}"
-            ), call. = FALSE)
-        }
-        
-        tunnel_up <- tryCatch({
-            resp <- request("http://127.0.0.1:4040/api/tunnels") |> req_perform()
-            NROW(resp_body_json(resp)$tunnels) > 0
-        }, error = function(e) FALSE)
-        
-        if (tunnel_up) {
-            break
-        }
-        if (Sys.time() > deadline) {
-            stop("Timed out waiting for the ngrok tunnel to come up.", call. = FALSE)
-        }
-        Sys.sleep(0.5)
-    }
-    
-    ngrok_process
-}
-
-
-#' Stop An ngrok Tunnel
-#'
-#' @param ngrok_process - processx::process or NULL, as returned by start_ngrok_tunnel()
-#'
-#' @return NULL
-stop_ngrok_tunnel <- function(ngrok_process) {
-    if (!is.null(ngrok_process) && ngrok_process$is_alive()) {
-        ngrok_process$kill()
-    }
-    NULL
-}
-
+NGROK_PORT      <- Sys.getenv("NGROK_PORT", unset = "8100")
 
 ngrok_start_error <- NULL
 ngrok_process <- tryCatch(
