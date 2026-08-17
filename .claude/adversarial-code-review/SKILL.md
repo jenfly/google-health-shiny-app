@@ -1,6 +1,6 @@
 ---
 name: adversarial-code-review
-description: Review code (especially R/Shiny) with the explicit goal of finding bugs, edge cases, and quiet correctness problems within a specific function, file, or diff, rather than confirming the code looks reasonable. This is the CORRECTNESS counterpart to the `adversarial-architecture-review` skill (module coupling, organization, technical debt across a codebase) - use that skill for "review the architecture" or "find technical debt" requests, and use this one for "review", "critique", "find issues in", "audit", "stress-test", or "poke holes in" a file, function, or diff, or "what's wrong with this"/"is this correct" - even if they don't say "adversarial." Also trigger before or after generating non-trivial new code, when the user wants a second pass that assumes bugs exist until proven otherwise. For a general, unscoped "review" of something substantial, consider running both this skill and `adversarial-architecture-review` together.
+description: Review code (especially R/Shiny) with the explicit goal of finding bugs, edge cases, and quiet correctness problems within a specific function, file, or diff, rather than confirming the code looks reasonable. This is the CORRECTNESS counterpart to the `adversarial-architecture-review` skill (module coupling, organization, technical debt across a codebase) - use that skill for "review the architecture" or "find technical debt" requests, and use this one for "review", "critique", "find issues in", "audit", "stress-test", or "poke holes in" a specific function, file, or logic the user points to directly, or "what's wrong with this"/"is this correct" - even if they don't say "adversarial." If the request is instead scoped to the current diff, a PR, or a branch (matching the global `code-review` skill's remit), prefer `code-review` instead - use this skill only when there's no diff/PR/branch target, or the user explicitly asks for an adversarial pass. Also trigger before or after generating non-trivial new code, when the user wants a second pass that assumes bugs exist until proven otherwise. For a general, unscoped "review" of something substantial, consider running both this skill and `adversarial-architecture-review` together.
 ---
 
 # Adversarial Code Review
@@ -95,14 +95,15 @@ Only after the above. Check the project's actual style guide if one exists (in t
 at `.claude/r-style-guide/SKILL.md`) rather than generic conventions - conventions vary by project and imposing
 outside defaults produces noisy, low-value feedback. In this codebase specifically, check for:
 
-- Bitwise `|`/`&` instead of `||`/`&&` outside the documented dplyr exceptions (`case_when`, `across`, `if_any`,
-  `if_all`)
+- Bitwise `|`/`&` instead of `||`/`&&` for scalar control flow (`if`, `while`) - outside the documented exception
+  of combining vectorized logic inside dplyr verbs like `filter()` (e.g. `filter((date >= start_date) & (date <=
+  end_date))`), where `&`/`|` are correct and `&&`/`||` would be wrong
 - `$` used on a list where partial matching could silently grab the wrong field (`list$refresh_token` matching
   `refresh_token_expires_in`) - should be `list[["key", exact = TRUE]]`
-- Comments that restate what the code does, or narrate history ("previously this used X"), rather than explaining
-  something the code can't - flag these as things to *cut*, not things to add to
+- Comment quality (redundant, historical/changelog-style, or over-explained comments) - covered in full by the
+  `adversarial-code-comment-review` skill; run that skill for a dedicated comment pass rather than duplicating its
+  checklist here
 - Multi-item boolean statements not parenthesized
-- `ifelse()` used inside a pipe (behaves surprisingly with vectorized/NA input - `case_when` is preferred)
 
 ## How to report findings
 

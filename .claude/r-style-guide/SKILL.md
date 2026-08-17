@@ -130,6 +130,10 @@ Notable deviations from stock Roxygen:
 - Avoid `<<-`. The one place it's used (`ngrok_start_error <<-` in the throwaway mock-data app) is a documented,
   narrow exception inside a `tryCatch` error callback, not a pattern to extend.
 - `library(...)` calls: one package per line at the very top of the file, before any `source()` calls or code.
+- Avoid the bitwise (vector) `|`/`&` operators in general control-flow logic — prefer `||`/`&&` for scalar
+  conditionals (`if`, `while`). The documented exception is combining logic inside dplyr verbs like `filter()`,
+  where vectorized `&`/`|` across a column is the correct and required form (`filter((date >= start_date) & (date
+  <= end_date))` in `mock_data.R`, `google_health_api.R`) — `&&`/`||` don't vectorize and are wrong there.
 
 ## JavaScript (`shiny_app/www/app.js`)
 
