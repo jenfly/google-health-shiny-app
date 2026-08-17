@@ -323,6 +323,60 @@ showcase_chrome <- function(full_screen, plot_title) {
 }
 
 
+#' Build Showcase Plot Daily X Axis
+#'    Shared by every showcase plot's "week"/"month"/"custom" (non-year) view. Padded 12h on each side so edge bars
+#'    aren't clipped.
+#'
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return list - a plotly xaxis spec
+build_daily_x_axis <- function(period_start, period_end, full_screen) {
+    list(title          = "",
+        range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
+                           format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
+        showticklabels = full_screen,
+        tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+        fixedrange     = !full_screen)
+}
+
+
+#' Build Showcase Plot Year-View Month X Axis
+#'    Shared by every showcase plot's "year" view. Numeric axis with a pinned range - a category axis would drop
+#'    ticks for months with no data point (e.g. a future month, left as NA by the caller). Position in
+#'    full_months_grid (not month()) drives the axis so lookback's non-Jan-Dec month order still maps correctly onto
+#'    its own tick labels.
+#'
+#' @param full_months_grid - tibble with column `month`, as returned by calc_year_view_months()
+#' @param date_range_mode - one of "calendar", "lookback"
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return list - a plotly xaxis spec
+build_year_month_x_axis <- function(full_months_grid, date_range_mode, full_screen) {
+    list(title          = "",
+        tickmode       = "array",
+        tickvals       = seq_along(full_months_grid$month),
+        ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
+        range          = c(0.5, length(full_months_grid$month) + 0.5),
+        showticklabels = full_screen,
+        tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+        fixedrange     = !full_screen)
+}
+
+
+#' Build Showcase Plot Y Axis
+#'    Shared by every showcase plot, year view and non-year view alike.
+#'
+#' @param full_screen - logical, whether the value box is currently full screen
+#'
+#' @return list - a plotly yaxis spec
+showcase_yaxis <- function(full_screen) {
+    list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
+        fixedrange = !full_screen)
+}
+
+
 #' Build A "No Data" Placeholder Value Box
 #'    Used for a data type that hasn't synced for the selected period yet (e.g. API lag on today's reading), so the box
 #'    stays visible with an explanatory message instead of disappearing entirely.
@@ -394,43 +448,27 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
             summarise(steps = mean(steps, na.rm = TRUE), .groups = "drop")
         
         full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
-        
+
         plot_data <- full_months_grid |>
             left_join(monthly_steps, by = "month") |>
             arrange(month)
-        
-        # Numeric axis with a pinned range - a category axis would drop empty future months instead of showing them.
-        # Position in full_months_grid (not month()) drives the axis so lookback's non-Jan-Dec month order still maps
-        # correctly onto its own tick labels.
+
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Steps per Day"
         bar_width  <- NULL
-        x_axis     <- list(title          = "",
-                           tickmode       = "array",
-                           tickvals       = seq_along(full_months_grid$month),
-                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
-                           range          = c(0.5, length(full_months_grid$month) + 0.5),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
     } else {
         plot_data <- df |>
             arrange(date)
-        
+
         x_vals     <- plot_data$date
         plot_title <- "Steps"
         bar_width  <- BAR_WIDTH_MS_DAY
-        # Pad 12h on each side so edge bars aren't clipped.
-        x_axis     <- list(title          = "",
-                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
-                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
     }
-    
+
     chrome <- showcase_chrome(full_screen, plot_title)
-    
+
     goal_shapes <- if (!is.null(steps_goal) && !is.na(steps_goal)) {
         list(
             list(
@@ -456,10 +494,9 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
             marker = list(color = PLOT_COLOR_STEPS)
         ) |>
         layout(
-            title    = chrome$title,
-            xaxis    = x_axis,
-            yaxis    = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
-                            fixedrange = !full_screen),
+            title     = chrome$title,
+            xaxis     = x_axis,
+            yaxis     = showcase_yaxis(full_screen),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
             hovermode = chrome$hovermode,
@@ -496,27 +533,15 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
         x_vals     <- match(plot_data$month, full_months_grid$month)
         y_vals     <- plot_data$resting_heart_rate_bpm
         plot_title <- "Avg Resting Heart Rate"
-        x_axis     <- list(title          = "",
-                           tickmode       = "array",
-                           tickvals       = seq_along(full_months_grid$month),
-                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
-                           range          = c(0.5, length(full_months_grid$month) + 0.5),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
     } else {
         plot_data <- df |>
             arrange(date)
-        
+
         x_vals     <- plot_data$date
         y_vals     <- plot_data$resting_heart_rate_bpm
         plot_title <- "Resting Heart Rate"
-        x_axis     <- list(title          = "",
-                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
-                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
     }
     
     chrome <- showcase_chrome(full_screen, plot_title)
@@ -531,10 +556,9 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
         marker = list(color = PLOT_COLOR_RESTING_HR, size = 5)
     ) |>
         layout(
-            title    = chrome$title,
-            xaxis    = x_axis,
-            yaxis    = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
-                            fixedrange = !full_screen),
+            title     = chrome$title,
+            xaxis     = x_axis,
+            yaxis     = showcase_yaxis(full_screen),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
             hovermode = chrome$hovermode
@@ -605,28 +629,16 @@ build_time_in_hr_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Heart Rate Zones per Day"
-        x_axis     <- list(title          = "",
-                           tickmode       = "array",
-                           tickvals       = seq_along(full_months_grid$month),
-                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
-                           range          = c(0.5, length(full_months_grid$month) + 0.5),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
     } else {
         plot_data <- daily_minutes |>
             mutate(bpm_range  = ifelse((is.na(min_bpm) | is.na(max_bpm)), "", glue("<br>{min_bpm}-{max_bpm} bpm")),
                    hover_text = glue("{format(date, '%b %d, %Y')}<br>{humanize_label(heart_rate_zone)}: ",
                                      "{round(minutes)} min{bpm_range}"))
-        
+
         x_vals     <- plot_data$date
         plot_title <- "Heart Rate Zones"
-        x_axis     <- list(title          = "",
-                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
-                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
     }
     
     chrome <- showcase_chrome(full_screen, plot_title)
@@ -648,8 +660,7 @@ build_time_in_hr_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         layout(
             title      = chrome$title,
             xaxis      = x_axis,
-            yaxis      = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
-                              fixedrange = !full_screen),
+            yaxis      = showcase_yaxis(full_screen),
             margin     = chrome$margin,
             dragmode   = chrome$dragmode,
             hovermode  = chrome$hovermode,
@@ -688,30 +699,18 @@ build_total_calories_plot <- function(df, time_frame, date_range_mode, period_st
         
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Calories per Day"
-        x_axis     <- list(title          = "",
-                           tickmode       = "array",
-                           tickvals       = seq_along(full_months_grid$month),
-                           ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
-                           range          = c(0.5, length(full_months_grid$month) + 0.5),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
     } else {
         plot_data <- df |>
             arrange(date)
-        
+
         x_vals     <- plot_data$date
         plot_title <- "Total Calories"
-        x_axis     <- list(title          = "",
-                           range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
-                                              format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
     }
-    
+
     chrome <- showcase_chrome(full_screen, plot_title)
-    
+
     plot_ly(
         x    = x_vals,
         y    = plot_data$total_calories_kcal,
@@ -722,10 +721,9 @@ build_total_calories_plot <- function(df, time_frame, date_range_mode, period_st
         marker = list(color = PLOT_COLOR_TOTAL_CALORIES, size = 5)
     ) |>
         layout(
-            title    = chrome$title,
-            xaxis    = x_axis,
-            yaxis    = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
-                            fixedrange = !full_screen),
+            title     = chrome$title,
+            xaxis     = x_axis,
+            yaxis     = showcase_yaxis(full_screen),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
             hovermode = chrome$hovermode
@@ -938,7 +936,6 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
             summarise(minutes = mean(minutes, na.rm = TRUE), .groups = "drop")
         
         full_months_grid <- tibble(month = calc_year_view_months(start_date, period_end, date_range_mode))
-        month_labels      <- format_year_view_month_labels(full_months_grid$month, date_range_mode)
 
         # A month absent from monthly_minutes hasn't happened yet (daily_filled only spans start_date..end_date,
         # the real elapsed range) - left as NA, matching every other showcase plot's treatment of a future/no-data
@@ -950,16 +947,7 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Activity Minutes per Day"
         bar_width  <- NULL
-        # Numeric axis with a pinned range, same as the other showcase plots' year view - a category axis would
-        # drop future months' ticks entirely now that they carry no data point (see the NA note above).
-        x_axis     <- list(title          = "",
-                           tickmode       = "array",
-                           tickvals       = seq_along(full_months_grid$month),
-                           ticktext       = month_labels,
-                           range          = c(0.5, length(full_months_grid$month) + 0.5),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
 
         total_data <- plot_data |>
             group_by(month) |>
@@ -969,22 +957,17 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
         total_x <- match(total_data$month, full_months_grid$month)
     } else {
         full_days_grid <- tibble(date = seq(start_date, end_date, by = "day"))
-        
+
         plot_data <- expand_grid(date = full_days_grid$date, exercise_type = types_present) |>
             left_join(daily_minutes, by = c("date", "exercise_type")) |>
             mutate(minutes = coalesce(minutes, 0)) |>
             arrange(date)
-        
+
         x_vals     <- plot_data$date
         plot_title <- "Activity Minutes"
         bar_width  <- BAR_WIDTH_MS_DAY
-        x_axis     <- list(title          = "",
-                           range          = c(format(as.POSIXct(start_date, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
-                                              format(as.POSIXct(period_end,  tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
-                           showticklabels = full_screen,
-                           tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
-                           fixedrange     = !full_screen)
-        
+        x_axis     <- build_daily_x_axis(start_date, period_end, full_screen)
+
         total_data <- plot_data |>
             group_by(date) |>
             summarise(total_minutes = sum(minutes, na.rm = TRUE), .groups = "drop") |>
@@ -1057,8 +1040,7 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
         layout(
             title      = chrome$title,
             xaxis      = x_axis,
-            yaxis      = list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
-                              fixedrange = !full_screen),
+            yaxis      = showcase_yaxis(full_screen),
             margin     = chrome$margin,
             dragmode   = chrome$dragmode,
             hovermode  = hovermode,
