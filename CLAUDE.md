@@ -36,9 +36,9 @@ There's a second, throwaway Shiny app at `mock/download_mock_data_app.R`, used o
 
 ## Architecture
 
-**Sourcing, not packaging.** `shiny_app/app.R` sources every file in `shiny_app/R/` plus
-`shiny_app/mod_metrics_display.R` directly (`source(..., local = TRUE)`) — there's no package structure, so add new
-files to app.R's `source()` block at the top, in dependency order (later files assume earlier ones are loaded).
+**Sourcing, not packaging.** `shiny_app/app.R` sources every file in `shiny_app/R/` directly (`source(...,
+local = TRUE)`) — there's no package structure, so add new files to app.R's `source()` block at the top, in
+dependency order (later files assume earlier ones are loaded).
 
 **Config is global variables, not passed arguments.** `app.R` reads `APP_CONFIG`, `USER_TZ`, and the OAuth env vars
 into bare global variables at the top of the file. Files sourced afterward (`R/google_health_api.R`,
