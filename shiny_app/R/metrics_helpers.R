@@ -629,6 +629,7 @@ build_time_in_hr_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Heart Rate Zones per Day"
+        bar_width  <- NULL
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
     } else {
         plot_data <- daily_minutes |>
@@ -638,25 +639,29 @@ build_time_in_hr_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
 
         x_vals     <- plot_data$date
         plot_title <- "Heart Rate Zones"
+        bar_width  <- BAR_WIDTH_MS_DAY
         x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
     }
-    
+
     chrome <- showcase_chrome(full_screen, plot_title)
-    
+
     plot_data <- plot_data |>
         mutate(heart_rate_zone = factor(heart_rate_zone, levels = zone_order))
-    
+
     plot_ly(
-        data          = plot_data,
-        x             = x_vals,
-        y             = ~minutes,
-        color         = ~heart_rate_zone,
-        colors        = HR_ZONE_COLORS,
-        type          = "bar",
-        text          = ~hover_text,
-        textposition  = "none",
-        hovertemplate = "%{text}<extra></extra>"
+        data   = plot_data,
+        x      = x_vals,
+        color  = ~heart_rate_zone,
+        colors = HR_ZONE_COLORS
     ) |>
+        add_trace(
+            y             = ~minutes,
+            type          = "bar",
+            width         = bar_width,
+            text          = ~hover_text,
+            textposition  = "none",
+            hovertemplate = "%{text}<extra></extra>"
+        ) |>
         layout(
             title      = chrome$title,
             xaxis      = x_axis,
