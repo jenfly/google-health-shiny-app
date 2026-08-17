@@ -939,31 +939,34 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
         
         full_months_grid <- tibble(month = calc_year_view_months(start_date, period_end, date_range_mode))
         month_labels      <- format_year_view_month_labels(full_months_grid$month, date_range_mode)
-        
+
+        # A month absent from monthly_minutes hasn't happened yet (daily_filled only spans start_date..end_date,
+        # the real elapsed range) - left as NA, matching every other showcase plot's treatment of a future/no-data
+        # period, rather than coalescing to a misleading 0 minutes of activity.
         plot_data <- expand_grid(month = full_months_grid$month, exercise_type = types_present) |>
             left_join(monthly_minutes, by = c("month", "exercise_type")) |>
-            mutate(minutes = coalesce(minutes, 0)) |>
             arrange(month)
-        
-        x_vals     <- month_labels[match(plot_data$month, full_months_grid$month)]
+
+        x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Activity Minutes per Day"
         bar_width  <- NULL
-        # Every month is guaranteed present (0-filled above), so a category axis is safe here and, unlike the
-        # numeric+ticktext approach used elsewhere, gives "x unified" hover a readable month label instead of a bare
-        # tick index.
+        # Numeric axis with a pinned range, same as the other showcase plots' year view - a category axis would
+        # drop future months' ticks entirely now that they carry no data point (see the NA note above).
         x_axis     <- list(title          = "",
-                           type           = "category",
-                           categoryorder  = "array",
-                           categoryarray  = month_labels,
+                           tickmode       = "array",
+                           tickvals       = seq_along(full_months_grid$month),
+                           ticktext       = month_labels,
+                           range          = c(0.5, length(full_months_grid$month) + 0.5),
                            showticklabels = full_screen,
                            tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
                            fixedrange     = !full_screen)
-        
+
         total_data <- plot_data |>
             group_by(month) |>
-            summarise(total_minutes = sum(minutes, na.rm = TRUE), .groups = "drop") |>
+            summarise(total_minutes = if (all(is.na(minutes))) NA_real_ else sum(minutes, na.rm = TRUE),
+                      .groups = "drop") |>
             arrange(month)
-        total_x <- month_labels[match(total_data$month, full_months_grid$month)]
+        total_x <- match(total_data$month, full_months_grid$month)
     } else {
         full_days_grid <- tibble(date = seq(start_date, end_date, by = "day"))
         
