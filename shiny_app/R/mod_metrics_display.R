@@ -19,13 +19,35 @@ CUSTOM_DEFAULT_MONTHS_BACK <- 3
 
 NAV_BUTTON_STYLE <- "padding: 2px 8px; margin-left: 6px;"
 
-# Order metrics are fetched in - see "Progressive loading" section below. exercise, activity, and exercise_table all
-# key off exercise_data() so they render together with the exercise stage.
-LOAD_STAGE_STEPS              <- 1
-LOAD_STAGE_EXERCISE           <- 2
-LOAD_STAGE_RESTING_HEART_RATE <- 3
-LOAD_STAGE_TIME_IN_HR_ZONES   <- 4
-LOAD_STAGE_TOTAL_CALORIES     <- 5
+# Order metrics are fetched in - see "Progressive loading" section below. Each entry pairs the internal$*_result
+# field it fills with the fetch to run for it; the progressive-loading observer and reset_load_stage() both iterate
+# this list by name rather than hardcoding a stage-by-stage dispatch, so adding a metric is one new entry here.
+# exercise, activity, and exercise_table all key off exercise_data() so they render together with the exercise
+# stage.
+LOAD_STAGES <- list(
+    list(field = "steps_result", fetch = function(access_token, start_date, end_date) {
+        list(data = get_daily_steps(access_token = access_token, start_date = start_date, end_date = end_date))
+    }),
+    list(field = "exercise_result", fetch = function(access_token, start_date, end_date) {
+        list(data = get_exercise_data(access_token = access_token, start_date = start_date, end_date = end_date))
+    }),
+    list(field = "resting_hr_result", fetch = function(access_token, start_date, end_date) {
+        list(data = get_daily_resting_heart_rate(access_token = access_token, start_date = start_date,
+                                                  end_date = end_date))
+    }),
+    # Zone minutes and zone bpm definitions render together in one box, so they share a stage/fetch rather than
+    # forcing an extra round trip.
+    list(field = "time_in_hr_zones_result", fetch = function(access_token, start_date, end_date) {
+        list(data      = get_daily_time_in_heart_rate_zones(access_token = access_token, start_date = start_date,
+                                                             end_date = end_date),
+             zone_defs = get_daily_heart_rate_zone_definitions(access_token = access_token, start_date = start_date,
+                                                                end_date = end_date))
+    }),
+    list(field = "total_calories_result", fetch = function(access_token, start_date, end_date) {
+        list(data = get_daily_total_calories(access_token = access_token, start_date = start_date,
+                                             end_date = end_date))
+    })
+)
 
 
 #' Metrics Display Module - UI
@@ -105,26 +127,24 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
         internal <- reactiveValues(
             end_date                = local_today(),
             start_date              = NULL,
-            load_stage              = LOAD_STAGE_STEPS,
+            load_stage              = 1,  # index into LOAD_STAGES
             steps_result            = NULL,
             exercise_result         = NULL,
             resting_hr_result       = NULL,
             time_in_hr_zones_result = NULL,
             total_calories_result   = NULL
         )
-        
+
         #' Reset Progressive Load State
         #'    Called whenever the selected date range changes.
         #'
         #' @return NULL
         reset_load_stage <- function() {
-            internal$load_stage              <- LOAD_STAGE_STEPS
-            internal$steps_result            <- NULL
-            internal$exercise_result         <- NULL
-            internal$resting_hr_result       <- NULL
-            internal$time_in_hr_zones_result <- NULL
-            internal$total_calories_result   <- NULL
-            
+            internal$load_stage <- 1
+            for (stage_def in LOAD_STAGES) {
+                internal[[stage_def$field]] <- NULL
+            }
+
             NULL
         }
         
@@ -228,66 +248,21 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
         # tab left mid-sequence when the user switches away simply resumes at its paused stage when revisited.
         observe({
             req(identical(active_tab(), time_frame))
-            
-            stage <- internal$load_stage
-            
-            # Position corresponds to LOAD_STAGE_STEPS..LOAD_STAGE_TOTAL_CALORIES in order - see the fetch switch()
-            # below for the matching field per stage.
-            stage_already_fetched <- switch(stage,
-                                            !is.null(internal$steps_result),
-                                            !is.null(internal$exercise_result),
-                                            !is.null(internal$resting_hr_result),
-                                            !is.null(internal$time_in_hr_zones_result),
-                                            !is.null(internal$total_calories_result))
-            req(!isTRUE(stage_already_fetched))
+
+            stage     <- internal$load_stage
+            stage_def <- LOAD_STAGES[[stage]]
+
+            req(is.null(internal[[stage_def$field]]))
 
             req(access_token())
             req(internal$start_date, internal$end_date)
 
-            switch(stage,
-                   internal$steps_result <- tryCatch(
-                       list(ok   = TRUE,
-                            data = get_daily_steps(access_token = access_token(),
-                                                   start_date   = internal$start_date,
-                                                   end_date     = internal$end_date)),
-                       error = function(e) list(ok = FALSE, error = e)
-                   ),
-                   internal$exercise_result <- tryCatch(
-                       list(ok   = TRUE,
-                            data = get_exercise_data(access_token = access_token(),
-                                                     start_date   = internal$start_date,
-                                                     end_date     = internal$end_date)),
-                       error = function(e) list(ok = FALSE, error = e)
-                   ),
-                   internal$resting_hr_result <- tryCatch(
-                       list(ok   = TRUE,
-                            data = get_daily_resting_heart_rate(access_token = access_token(),
-                                                                start_date   = internal$start_date,
-                                                                end_date     = internal$end_date)),
-                       error = function(e) list(ok = FALSE, error = e)
-                   ),
-                   # Zone minutes and zone bpm definitions render together in one box, so they share a stage/fetch
-                   # rather than forcing an extra round trip.
-                   internal$time_in_hr_zones_result <- tryCatch(
-                       list(ok        = TRUE,
-                            data      = get_daily_time_in_heart_rate_zones(access_token = access_token(),
-                                                                           start_date   = internal$start_date,
-                                                                           end_date     = internal$end_date),
-                            zone_defs = get_daily_heart_rate_zone_definitions(access_token = access_token(),
-                                                                              start_date   = internal$start_date,
-                                                                              end_date     = internal$end_date)),
-                       error = function(e) list(ok = FALSE, error = e)
-                   ),
-                   internal$total_calories_result <- tryCatch(
-                       list(ok   = TRUE,
-                            data = get_daily_total_calories(access_token = access_token(),
-                                                            start_date   = internal$start_date,
-                                                            end_date     = internal$end_date)),
-                       error = function(e) list(ok = FALSE, error = e)
-                   )
+            internal[[stage_def$field]] <- tryCatch(
+                c(list(ok = TRUE), stage_def$fetch(access_token(), internal$start_date, internal$end_date)),
+                error = function(e) list(ok = FALSE, error = e)
             )
-            
-            if (stage < LOAD_STAGE_TOTAL_CALORIES) {
+
+            if (stage < length(LOAD_STAGES)) {
                 later(function() {
                     internal$load_stage <- stage + 1
                 }, delay = 0)
