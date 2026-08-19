@@ -29,9 +29,9 @@ if (!exists("%||%")) {
 #' @return list - raw rollupDataPoints across all chunks
 fetch_rollup_points <- function(access_token, data_type, start_date, end_date, chunk_days = 90) {
     chunk_starts <- seq(start_date, end_date, by = chunk_days)
-    chunks <- lapply(chunk_starts, function(cs) {
-        ce <- min(cs + chunk_days - 1, end_date)
-        list(start = cs, end = ce)
+    chunks <- lapply(chunk_starts, function(chunk_start) {
+        chunk_end <- min(chunk_start + chunk_days - 1, end_date)
+        list(start = chunk_start, end = chunk_end)
     })
     
     url <- glue("https://health.googleapis.com/v4/users/me/dataTypes/{data_type}/dataPoints:dailyRollUp")
@@ -122,8 +122,8 @@ fetch_paginated_points <- function(access_token, url, filter_expr, page_size, ma
                 after        = \(resp) {
                     # httr2 requires a number or NA here, not NULL - NA falls through to the exponential `backoff`
                     # above when the response has no Retry-After header.
-                    ra <- resp_header(resp, "Retry-After")
-                    if (is.null(ra)) NA else suppressWarnings(as.numeric(ra))
+                    retry_after <- resp_header(resp, "Retry-After")
+                    if (is.null(retry_after)) NA else suppressWarnings(as.numeric(retry_after))
                 }
             )
         
@@ -185,11 +185,11 @@ get_daily_steps <- function(access_token, start_date, end_date, chunk_days = 90)
     
     # civilStartTime.date is offset-naive {year, month, day} and already reflects the user's local calendar day - build
     # the Date directly, don't parse it as UTC.
-    results <- map_dfr(points, function(p) {
-        d <- p$civilStartTime$date
+    results <- map_dfr(points, function(point) {
+        date_parts <- point$civilStartTime$date
         tibble(
-            date  = as.Date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day)),
-            steps = as.integer(p$steps$countSum %||% 0)
+            date  = as.Date(sprintf("%04d-%02d-%02d", date_parts$year, date_parts$month, date_parts$day)),
+            steps = as.integer(point$steps$countSum %||% 0)
         )
     })
     
@@ -241,8 +241,8 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
     # 401 isn't retried - refresh the token before calling this function, or catch httr2_http_401 around the call site
     # and refresh-and-retry.
     chunk_starts <- seq(start_date, end_date, by = max_range_days)
-    chunks <- lapply(chunk_starts, function(cs) {
-        list(start = cs, end = min(cs + max_range_days - 1, end_date))
+    chunks <- lapply(chunk_starts, function(chunk_start) {
+        list(start = chunk_start, end = min(chunk_start + max_range_days - 1, end_date))
     })
     
     url <- "https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints"
@@ -274,20 +274,20 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
         as.numeric(sub("s$", "", dur_str))
     }
     
-    parse_point <- function(pt) {
-        ex <- pt$exercise
-        if (is.null(ex)) return(NULL)
-        
-        session_start_utc <- ymd_hms(ex$interval$startTime, tz = "UTC")
+    parse_point <- function(point) {
+        exercise_point <- point$exercise
+        if (is.null(exercise_point)) return(NULL)
+
+        session_start_utc <- ymd_hms(exercise_point$interval$startTime, tz = "UTC")
         session_date <- as_date(with_tz(session_start_utc, tzone = USER_TZ))
-        
+
         tibble(
             date                 = session_date,
             start_time_utc       = session_start_utc,
-            exercise_type        = ex$exerciseType %||% NA_character_,
-            active_duration_min  = parse_duration_seconds(ex$activeDuration) / 60,
-            steps                = as.integer(ex$metricsSummary$steps %||% NA),
-            avg_heart_rate_bpm   = as.integer(ex$metricsSummary$averageHeartRateBeatsPerMinute %||% NA)
+            exercise_type        = exercise_point$exerciseType %||% NA_character_,
+            active_duration_min  = parse_duration_seconds(exercise_point$activeDuration) / 60,
+            steps                = as.integer(exercise_point$metricsSummary$steps %||% NA),
+            avg_heart_rate_bpm   = as.integer(exercise_point$metricsSummary$averageHeartRateBeatsPerMinute %||% NA)
         )
     }
     
@@ -343,10 +343,10 @@ get_daily_resting_heart_rate <- function(access_token, start_date, end_date, pag
     }
     
     chunk_starts <- seq(start_date, end_date, by = chunk_days)
-    chunks <- lapply(chunk_starts, function(cs) {
-        list(start = cs, end = min(cs + chunk_days - 1, end_date))
+    chunks <- lapply(chunk_starts, function(chunk_start) {
+        list(start = chunk_start, end = min(chunk_start + chunk_days - 1, end_date))
     })
-    
+
     url <- "https://health.googleapis.com/v4/users/me/dataTypes/daily-resting-heart-rate/dataPoints"
     
     raw_points <- map(chunks, function(chunk) {
@@ -360,15 +360,15 @@ get_daily_resting_heart_rate <- function(access_token, start_date, end_date, pag
     }) |>
         flatten()
     
-    parse_point <- function(pt) {
-        rhr <- pt$dailyRestingHeartRate
-        if (is.null(rhr)) return(NULL)
-        
-        d <- rhr$date
+    parse_point <- function(point) {
+        resting_hr_point <- point$dailyRestingHeartRate
+        if (is.null(resting_hr_point)) return(NULL)
+
+        date_parts <- resting_hr_point$date
         tibble(
-            date                   = as_date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day)),
-            resting_heart_rate_bpm = as.integer(rhr$beatsPerMinute),
-            calculation_method     = rhr$dailyRestingHeartRateMetadata$calculationMethod %||% NA_character_
+            date                   = as_date(sprintf("%04d-%02d-%02d", date_parts$year, date_parts$month, date_parts$day)),
+            resting_heart_rate_bpm = as.integer(resting_hr_point$beatsPerMinute),
+            calculation_method     = resting_hr_point$dailyRestingHeartRateMetadata$calculationMethod %||% NA_character_
         )
     }
     
@@ -417,20 +417,20 @@ get_daily_time_in_heart_rate_zones <- function(access_token, start_date, end_dat
     
     points <- fetch_rollup_points(access_token, "time-in-heart-rate-zone", start_date, end_date, chunk_days)
     
-    map_dfr(points, function(p) {
-        d     <- p$civilStartTime$date
-        date  <- as_date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day))
-        zones <- p$timeInHeartRateZone$timeInHeartRateZones
-        
+    map_dfr(points, function(point) {
+        date_parts <- point$civilStartTime$date
+        date  <- as_date(sprintf("%04d-%02d-%02d", date_parts$year, date_parts$month, date_parts$day))
+        zones <- point$timeInHeartRateZone$timeInHeartRateZones
+
         if (is.null(zones) || length(zones) == 0) {
             return(tibble(date = date, heart_rate_zone = character(), minutes = numeric()))
         }
-        
-        map_dfr(zones, function(z) {
+
+        map_dfr(zones, function(zone) {
             tibble(
                 date            = date,
-                heart_rate_zone = z$heartRateZone,
-                minutes         = as.numeric(sub("s$", "", z$duration)) / 60
+                heart_rate_zone = zone$heartRateZone,
+                minutes         = as.numeric(sub("s$", "", zone$duration)) / 60
             )
         })
     }) |>
@@ -471,11 +471,11 @@ get_daily_total_calories <- function(access_token, start_date, end_date, chunk_d
     
     points <- fetch_rollup_points(access_token, "total-calories", start_date, end_date, chunk_days)
     
-    results <- map_dfr(points, function(p) {
-        d <- p$civilStartTime$date
+    results <- map_dfr(points, function(point) {
+        date_parts <- point$civilStartTime$date
         tibble(
-            date                 = as.Date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day)),
-            total_calories_kcal = as.numeric(p$totalCalories$kcalSum %||% NA)
+            date                 = as.Date(sprintf("%04d-%02d-%02d", date_parts$year, date_parts$month, date_parts$day)),
+            total_calories_kcal = as.numeric(point$totalCalories$kcalSum %||% NA)
         )
     })
     
@@ -531,10 +531,10 @@ get_daily_heart_rate_zone_definitions <- function(access_token, start_date, end_
     }
     
     chunk_starts <- seq(start_date, end_date, by = chunk_days)
-    chunks <- lapply(chunk_starts, function(cs) {
-        list(start = cs, end = min(cs + chunk_days - 1, end_date))
+    chunks <- lapply(chunk_starts, function(chunk_start) {
+        list(start = chunk_start, end = min(chunk_start + chunk_days - 1, end_date))
     })
-    
+
     url <- "https://health.googleapis.com/v4/users/me/dataTypes/daily-heart-rate-zones/dataPoints:reconcile"
     
     raw_points <- map(chunks, function(chunk) {
@@ -554,24 +554,24 @@ get_daily_heart_rate_zone_definitions <- function(access_token, start_date, end_
     }) |>
         flatten()
     
-    parse_point <- function(pt) {
-        dhz <- pt$dailyHeartRateZones
-        if (is.null(dhz)) return(NULL)
-        
-        d     <- dhz$date
-        date  <- as_date(sprintf("%04d-%02d-%02d", d$year, d$month, d$day))
-        zones <- dhz$heartRateZones
-        
+    parse_point <- function(point) {
+        zone_def_point <- point$dailyHeartRateZones
+        if (is.null(zone_def_point)) return(NULL)
+
+        date_parts <- zone_def_point$date
+        date  <- as_date(sprintf("%04d-%02d-%02d", date_parts$year, date_parts$month, date_parts$day))
+        zones <- zone_def_point$heartRateZones
+
         if (is.null(zones) || length(zones) == 0) {
             return(tibble(date = date, heart_rate_zone = character(), min_bpm = integer(), max_bpm = integer()))
         }
-        
-        map_dfr(zones, function(z) {
+
+        map_dfr(zones, function(zone) {
             tibble(
                 date            = date,
-                heart_rate_zone = z$heartRateZoneType,
-                min_bpm         = as.integer(z$minBeatsPerMinute),
-                max_bpm         = as.integer(z$maxBeatsPerMinute)
+                heart_rate_zone = zone$heartRateZoneType,
+                min_bpm         = as.integer(zone$minBeatsPerMinute),
+                max_bpm         = as.integer(zone$maxBeatsPerMinute)
             )
         })
     }

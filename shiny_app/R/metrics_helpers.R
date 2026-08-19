@@ -566,7 +566,7 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
 }
 
 
-#' Build Time In Heart Rate Zones Stacked Bar Plot
+#' Build Heart Rate Zones Stacked Bar Plot
 #'    Daily minutes per zone, stacked, for "week"/"month"/"custom", or monthly averages per zone for "year". Bar
 #'    hover text includes that day's (or, for "year", that month's averaged) bpm boundaries, since Karvonen-derived
 #'    thresholds can drift day to day - if `zone_defs` has no matching row, the boundary text is omitted rather than
@@ -676,7 +676,7 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
 }
 
 
-#' Build Total Calories Line Plot
+#' Build Calories Burned Line Plot
 #'    Daily total calories burned for "week"/"month"/"custom", shown as a line, or avg kcal per day by month for
 #'    "year". Missing days (see get_daily_total_calories()) render as gaps rather than 0, matching the resting heart
 #'    rate plot's treatment of NA.

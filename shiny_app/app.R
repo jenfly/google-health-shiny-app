@@ -112,51 +112,51 @@ server <- function(input, output, session) {
     }
     
     observeEvent(get_cookie("google_health_session"), {
-        sid <- get_cookie("google_health_session")
-        
-        if (is.null(sid)) {
+        cookie_value <- get_cookie("google_health_session")
+
+        if (is.null(cookie_value)) {
             auth_log("cookie restore: no cookie found on load")
             return(NULL)
         }
-        
+
         if (!is.null(token())) {
             return(NULL)
         }
-        
-        rt <- decrypt_refresh_token(sid)
-        if (is.null(rt)) {
+
+        refresh_token_value <- decrypt_refresh_token(cookie_value)
+        if (is.null(refresh_token_value)) {
             auth_log("cookie restore: decrypt failed")
             return(NULL)
         }
-        
-        fresh <- refresh_token(rt)
+
+        fresh <- refresh_token(refresh_token_value)
         if (is.null(fresh)) {
             auth_log("cookie restore: refresh_token request failed")
             return(NULL)
         }
-        
+
         auth_log("cookie restore: ok")
         token(fresh)
-        
+
         # Re-encrypt if Google rotated the refresh token.
-        if (!identical(fresh$refresh_token, rt)) {
+        if (!identical(fresh$refresh_token, refresh_token_value)) {
             auth_log("cookie restore: refresh token rotated, re-encrypting cookie")
             write_session_cookie(fresh$refresh_token)
         }
     }, once = TRUE)
-    
+
     observe({
         query <- parseQueryString(session$clientData$url_search)
         if (!is.null(query$code) && is.null(token())) {
             auth_log("login redirect: code param detected, exchanging for tokens")
-            tok <- tryCatch(exchange_code(query$code), error = function(e) {
+            exchanged_token <- tryCatch(exchange_code(query$code), error = function(e) {
                 auth_log(glue("login redirect: exchange_code failed: {conditionMessage(e)}"))
                 NULL
             })
-            if (!is.null(tok)) {
+            if (!is.null(exchanged_token)) {
                 auth_log("login redirect: code exchange ok, setting token and cookie")
-                token(tok)
-                write_session_cookie(tok$refresh_token)
+                token(exchanged_token)
+                write_session_cookie(exchanged_token$refresh_token)
             }
         }
     })
