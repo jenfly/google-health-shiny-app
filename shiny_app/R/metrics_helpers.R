@@ -38,9 +38,9 @@ HEART_RATE_ZONES_TO_EXCLUDE <- c("LIGHT")
 
 PLOT_AXIS_FONT_SIZE <- 10
 
-# Margins for showcase plots. Full screen gets room for the title and tick labels; small (non-full-screen) view hides
-# both, so its margin stays tight instead of leaving the reserved chrome space empty.
-SHOWCASE_MARGIN_FULL_SCREEN <- list(t = 40, r = 20, b = 40, l = 50)
+# Margins for showcase plots. Full screen gets room for the modebar, title, and tick labels; small (non-full-screen)
+# view hides all of that, so its margin stays tight instead of leaving the reserved chrome space empty.
+SHOWCASE_MARGIN_FULL_SCREEN <- list(t = 60, r = 20, b = 40, l = 50)
 SHOWCASE_MARGIN_SMALL       <- list(t = 4,  r = 4,  b = 4,  l = 4)
 
 # Explicit width (in ms, since these traces use a date-typed x-axis) for daily-cadence bar traces. Plotly infers bar
@@ -309,13 +309,18 @@ format_date_range <- function(start_date, end_date, time_frame, date_range_mode 
 #'    title, generous margins, and interactive zoom/hover; small view blanks all of that (paired with fixedrange on
 #'    each axis) so the space is actually reclaimed, not just hidden.
 #'
+#'    The title is anchored to the plotting area (`yref = "paper"`) rather than plotly's default container-relative
+#'    position, which sits in the same top strip as the modebar and gets hidden behind it - anchoring to "paper"
+#'    instead places the title inside the reserved top margin, below the modebar.
+#'
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param plot_title - character, the plot's title text
 #'
 #' @return list with `title`, `margin`, `dragmode`, and `hovermode` layout components
 showcase_chrome <- function(full_screen, plot_title) {
     list(
-        title     = list(text = if (full_screen) plot_title else "", font = list(size = PLOT_AXIS_FONT_SIZE)),
+        title     = list(text = if (full_screen) plot_title else "", font = list(size = PLOT_AXIS_FONT_SIZE),
+                         yref = "paper", y = 1, yanchor = "bottom", pad = list(b = 10)),
         margin    = if (full_screen) SHOWCASE_MARGIN_FULL_SCREEN else SHOWCASE_MARGIN_SMALL,
         dragmode  = if (full_screen) "zoom" else FALSE,
         hovermode = if (full_screen) "closest" else FALSE
