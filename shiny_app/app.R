@@ -49,7 +49,7 @@ onStop(function() {
 # ---- UI ----
 ui <- add_cookie_handlers(
     page_fillable(
-        title = "Fitbit Dashboard",
+        title = "Google Health Dashboard",
         theme = bs_theme(version = 5),
         tags$head(
             tags$link(rel = "stylesheet", type = "text/css", href = "styles.css"),
@@ -293,7 +293,7 @@ server <- function(input, output, session) {
         }
 
         tags$div(style = "display: flex; align-items: center; justify-content: space-between;",
-                 tags$h2("Fitbit", style = "margin: 0;"),
+                 tags$h2("Google Health", style = "margin: 0;"),
                  if (show_settings) {
                      popover(
                          trigger = actionButton("settings_btn", label = NULL, icon = icon("gear"), class = "btn-sm btn-outline-secondary"),
