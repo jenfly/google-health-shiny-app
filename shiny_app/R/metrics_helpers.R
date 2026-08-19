@@ -20,7 +20,7 @@ WEEK_START_DAYS <- c("Sunday", "Monday")
 
 # Exercise type groupings for the "Activity" value box's summary lines, in display order. Reorder, add, or remove
 # entries here to change the box's lines. The showcase plot stacks by individual raw exercise_type instead - see
-# build_activity_days_plot().
+# build_exercise_plot().
 # https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#Exercise.ExerciseType
 EXERCISE_TYPE_GROUPS <- list(
     "walking"         = c("WALKING"),
@@ -53,7 +53,7 @@ PLOT_COLOR_STEPS          <- "#6C8EAD"
 PLOT_COLOR_STEPS_GOAL     <- "#C17767"
 PLOT_COLOR_EXERCISE_GOAL  <- "#B08D57"
 PLOT_COLOR_RESTING_HR     <- "#B97375"
-PLOT_COLOR_TOTAL_CALORIES <- "#5E8C82"
+PLOT_COLOR_CALORIES_BURNED <- "#5E8C82"
 
 # Maps HR_ZONE_ORDER values to colors, light to dark by intensity. Zones absent from this map fall back to plotly's
 # default color cycling.
@@ -63,12 +63,12 @@ HR_ZONE_COLORS <- c(
     PEAK     = "#8B4049"
 )
 
-# Muted color palette for individual exercise_type segments in the "Activity" showcase plot - see
-# build_activity_days_plot(). Spread across distinct hues (rather than variations on one or two hues) so adjacent
+# Muted color palette for individual exercise_type segments in the "Exercise" showcase plot - see
+# build_exercise_plot(). Spread across distinct hues (rather than variations on one or two hues) so adjacent
 # stack segments stay visually distinguishable while still reading as muted, not vivid. Recycled if more exercise
 # types are present than colors listed, since the set of types present in a given date range isn't known ahead of
 # time.
-ACTIVITY_TYPE_COLORS <- c(
+EXERCISE_TYPE_COLORS <- c(
     "#6E977C",
     "#8C6849",
     "#6E8CA0",
@@ -581,7 +581,7 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
 #' @param full_screen - logical, whether the value box is currently full screen
 #'
 #' @return plotly object
-build_time_in_hr_zones_plot <- function(df, zone_defs, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
     df <- df |>
         filter(!(heart_rate_zone %in% HR_ZONES_TO_EXCLUDE))
     
@@ -689,7 +689,7 @@ build_time_in_hr_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
 #' @param full_screen - logical, whether the value box is currently full screen
 #'
 #' @return plotly object
-build_total_calories_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
     if (identical(time_frame, "year")) {
         monthly_calories <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
@@ -703,14 +703,14 @@ build_total_calories_plot <- function(df, time_frame, date_range_mode, period_st
             arrange(month)
         
         x_vals     <- match(plot_data$month, full_months_grid$month)
-        plot_title <- "Avg Calories per Day"
+        plot_title <- "Avg Calories Burned per Day"
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
     } else {
         plot_data <- df |>
             arrange(date)
 
         x_vals     <- plot_data$date
-        plot_title <- "Total Calories"
+        plot_title <- "Calories Burned"
         x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
     }
 
@@ -721,9 +721,9 @@ build_total_calories_plot <- function(df, time_frame, date_range_mode, period_st
         y    = plot_data$total_calories_kcal,
         type = "scatter",
         mode = "lines+markers",
-        name = "Total Calories",
-        line   = list(color = PLOT_COLOR_TOTAL_CALORIES),
-        marker = list(color = PLOT_COLOR_TOTAL_CALORIES, size = 5)
+        name = "Calories Burned",
+        line   = list(color = PLOT_COLOR_CALORIES_BURNED),
+        marker = list(color = PLOT_COLOR_CALORIES_BURNED, size = 5)
     ) |>
         layout(
             title     = chrome$title,
@@ -902,7 +902,7 @@ build_activity_summary <- function(df, start_date, end_date, time_frame) {
 }
 
 
-#' Build Activity Duration By Exercise Type Bar Plot
+#' Build Exercise Duration By Exercise Type Bar Plot
 #'    Segments are unmerged - "YOGA" and "STRETCHING" each get their own segment even though EXERCISE_TYPE_GROUPS
 #'    combines them for the value box summary lines. Includes a reference line at exercise_goal minutes/day, omitted
 #'    if exercise_goal is NULL or NA.
@@ -917,7 +917,7 @@ build_activity_summary <- function(df, start_date, end_date, time_frame) {
 #' @param full_screen - logical, whether the value box is currently full screen
 #'
 #' @return plotly object
-build_activity_days_plot <- function(df, start_date, end_date, period_end, time_frame, date_range_mode, exercise_goal, full_screen = FALSE) {
+build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame, date_range_mode, exercise_goal, full_screen = FALSE) {
     daily_minutes <- df |>
         group_by(date, exercise_type) |>
         summarise(minutes = sum(active_duration_min, na.rm = TRUE), .groups = "drop")
@@ -950,7 +950,7 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
             arrange(month)
 
         x_vals     <- match(plot_data$month, full_months_grid$month)
-        plot_title <- "Avg Activity Minutes per Day"
+        plot_title <- "Avg Exercise Minutes per Day"
         bar_width  <- NULL
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
 
@@ -969,7 +969,7 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
             arrange(date)
 
         x_vals     <- plot_data$date
-        plot_title <- "Activity Minutes"
+        plot_title <- "Exercise Minutes"
         bar_width  <- BAR_WIDTH_MS_DAY
         x_axis     <- build_daily_x_axis(start_date, period_end, full_screen)
 
@@ -985,7 +985,7 @@ build_activity_days_plot <- function(df, start_date, end_date, period_end, time_
     
     type_labels  <- humanize_label(types_present)
     colors_named <- setNames(
-        rep_len(ACTIVITY_TYPE_COLORS, length(types_present)),
+        rep_len(EXERCISE_TYPE_COLORS, length(types_present)),
         type_labels
     )
     

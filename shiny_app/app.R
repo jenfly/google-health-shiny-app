@@ -217,7 +217,7 @@ server <- function(input, output, session) {
         }
     }, once = TRUE)
 
-    # Goal inputs allow a blank value (no goal, no reference line - see build_steps_plot()/build_activity_days_plot()).
+    # Goal inputs allow a blank value (no goal, no reference line - see build_steps_plot()/build_exercise_plot()).
     # A cleared numericInput reaches the server as NA (not NULL), so ignoreNULL's default (which would otherwise only
     # skip the observer's own creation-time NULL, before the settings popover has rendered) still applies here
     # without needing to be turned off.
@@ -366,9 +366,9 @@ server <- function(input, output, session) {
                                     tags$li(downloadLink("download_steps",                  "Steps",                     class = "dropdown-item")),
                                     tags$li(downloadLink("download_exercise",               "Exercise",                  class = "dropdown-item")),
                                     tags$li(downloadLink("download_resting_heart_rate",     "Resting Heart Rate",        class = "dropdown-item")),
-                                    tags$li(downloadLink("download_time_in_hr_zones",       "Time in Heart Rate Zones",  class = "dropdown-item")),
-                                    tags$li(downloadLink("download_total_calories",         "Total Calories",            class = "dropdown-item")),
-                                    tags$li(downloadLink("download_hr_zone_definitions",    "Heart Rate Zone Definitions", class = "dropdown-item"))
+                                    tags$li(downloadLink("download_heart_rate_zones",          "Heart Rate Zones",            class = "dropdown-item")),
+                                    tags$li(downloadLink("download_calories_burned",           "Calories Burned",             class = "dropdown-item")),
+                                    tags$li(downloadLink("download_heart_rate_zone_definitions", "Heart Rate Zone Definitions", class = "dropdown-item"))
                             )
                         ),
                         tags$br(), tags$br(), tags$br()
@@ -405,23 +405,23 @@ server <- function(input, output, session) {
         date_range   = download_date_range
     )
     
-    output$download_time_in_hr_zones <- make_download_handler(
+    output$download_heart_rate_zones <- make_download_handler(
         fetch_fn     = get_daily_time_in_heart_rate_zones,
         filename     = "time_in_heart_rate_zones.csv",
         label        = "time in heart rate zones data",
         access_token = live_access_token,
         date_range   = download_date_range
     )
-    
-    output$download_total_calories <- make_download_handler(
+
+    output$download_calories_burned <- make_download_handler(
         fetch_fn     = get_daily_total_calories,
         filename     = "total_calories.csv",
         label        = "total calories data",
         access_token = live_access_token,
         date_range   = download_date_range
     )
-    
-    output$download_hr_zone_definitions <- make_download_handler(
+
+    output$download_heart_rate_zone_definitions <- make_download_handler(
         fetch_fn     = get_daily_heart_rate_zone_definitions,
         filename     = "heart_rate_zone_definitions.csv",
         label        = "heart rate zone definitions",

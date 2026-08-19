@@ -37,13 +37,13 @@ LOAD_STAGES <- list(
     }),
     # Zone minutes and zone bpm definitions render together in one box, so they share a stage/fetch rather than
     # forcing an extra round trip.
-    list(field = "time_in_hr_zones_result", fetch = function(access_token, start_date, end_date) {
+    list(field = "heart_rate_zones_result", fetch = function(access_token, start_date, end_date) {
         list(data      = get_daily_time_in_heart_rate_zones(access_token = access_token, start_date = start_date,
                                                              end_date = end_date),
              zone_defs = get_daily_heart_rate_zone_definitions(access_token = access_token, start_date = start_date,
                                                                 end_date = end_date))
     }),
-    list(field = "total_calories_result", fetch = function(access_token, start_date, end_date) {
+    list(field = "calories_burned_result", fetch = function(access_token, start_date, end_date) {
         list(data = get_daily_total_calories(access_token = access_token, start_date = start_date,
                                              end_date = end_date))
     })
@@ -89,8 +89,8 @@ metrics_display_ui <- function(id, time_frame) {
             uiOutput(ns("exercise")),
             uiOutput(ns("activity")),
             uiOutput(ns("resting_heart_rate")),
-            uiOutput(ns("time_in_hr_zones")),
-            uiOutput(ns("total_calories"))
+            uiOutput(ns("heart_rate_zones")),
+            uiOutput(ns("calories_burned"))
         ),
         tags$h5("Exercise by Type", style = "margin-top: 1em;"),
         reactableOutput(ns("exercise_table"))
@@ -131,8 +131,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             steps_result            = NULL,
             exercise_result         = NULL,
             resting_hr_result       = NULL,
-            time_in_hr_zones_result = NULL,
-            total_calories_result   = NULL
+            heart_rate_zones_result = NULL,
+            calories_burned_result  = NULL
         )
 
         #' Reset Progressive Load State
@@ -296,26 +296,26 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             result$data
         })
         
-        time_in_hr_zones_data <- reactive({
-            result <- internal$time_in_hr_zones_result
+        heart_rate_zones_data <- reactive({
+            result <- internal$heart_rate_zones_result
             req(result)
             if (!result$ok) {
                 stop(result$error)
             }
             result$data
         })
-        
+
         hr_zone_definitions_data <- reactive({
-            result <- internal$time_in_hr_zones_result
+            result <- internal$heart_rate_zones_result
             req(result)
             if (!result$ok) {
                 stop(result$error)
             }
             result$zone_defs
         })
-        
-        total_calories_data <- reactive({
-            result <- internal$total_calories_result
+
+        calories_burned_data <- reactive({
+            result <- internal$calories_burned_result
             req(result)
             if (!result$ok) {
                 stop(result$error)
@@ -417,7 +417,7 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(df)
             req(internal$start_date, internal$end_date)
 
-            build_activity_days_plot(df, internal$start_date, internal$end_date, current_period_end(), time_frame,
+            build_exercise_plot(df, internal$start_date, internal$end_date, current_period_end(), time_frame,
                                      date_range_mode(), exercise_goal(), full_screen = isTRUE(input$exercise_box_full_screen))
         })
 
@@ -492,33 +492,33 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                                           full_screen = isTRUE(input$resting_heart_rate_box_full_screen))
         })
         
-        # ---- Time in heart rate zones ----
-        output$time_in_hr_zones <- renderUI({
-            if (is.null(internal$time_in_hr_zones_result)) {
-                return(build_loading_value_box(session$ns("time_in_hr_zones_box"), "Heart Rate Zones"))
+        # ---- Heart rate zones ----
+        output$heart_rate_zones <- renderUI({
+            if (is.null(internal$heart_rate_zones_result)) {
+                return(build_loading_value_box(session$ns("heart_rate_zones_box"), "Heart Rate Zones"))
             }
-            
-            df <- time_in_hr_zones_data()
+
+            df <- heart_rate_zones_data()
             req(internal$start_date, internal$end_date)
-            
+
             lines <- if (NROW(df) > 0) {
                 build_hr_zone_summary_lines(df, internal$start_date, internal$end_date)
             } else {
                 character(0)
             }
-            
+
             if (length(lines) == 0) {
-                return(build_no_data_value_box(session$ns("time_in_hr_zones_box"), "Heart Rate Zones"))
+                return(build_no_data_value_box(session$ns("heart_rate_zones_box"), "Heart Rate Zones"))
             }
-            
+
             body_lines <- list(HTML(paste(lines[-1], collapse = "<br>")))
 
             do.call(value_box, c(
-                list(id    = session$ns("time_in_hr_zones_box"),
+                list(id    = session$ns("heart_rate_zones_box"),
                      title = HTML('Heart Rate Zones<br><span class="valuebox-title-subtext">per day</span>'),
                      value = HTML(lines[1])),
                 body_lines,
-                list(showcase        = plotlyOutput(session$ns("time_in_hr_zones_plot"), height = "100%"),
+                list(showcase        = plotlyOutput(session$ns("heart_rate_zones_plot"), height = "100%"),
                      showcase_layout = showcase_left_center(width                  = 0.5,
                                                             width_full_screen      = "100%",
                                                             max_height             = "150px",
@@ -526,39 +526,39 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                      full_screen     = TRUE)
             ))
         })
-        
-        output$time_in_hr_zones_plot <- renderPlotly({
-            df <- time_in_hr_zones_data()
+
+        output$heart_rate_zones_plot <- renderPlotly({
+            df <- heart_rate_zones_data()
             req(df)
             req(NROW(df) > 0)
-            
-            build_time_in_hr_zones_plot(df, hr_zone_definitions_data(), time_frame, date_range_mode(),
+
+            build_heart_rate_zones_plot(df, hr_zone_definitions_data(), time_frame, date_range_mode(),
                                         internal$start_date, current_period_end(),
-                                        full_screen = isTRUE(input$time_in_hr_zones_box_full_screen))
+                                        full_screen = isTRUE(input$heart_rate_zones_box_full_screen))
         })
-        
-        # ---- Total calories ----
-        output$total_calories <- renderUI({
-            if (is.null(internal$total_calories_result)) {
-                return(build_loading_value_box(session$ns("total_calories_box"), "Calories Burned"))
+
+        # ---- Calories burned ----
+        output$calories_burned <- renderUI({
+            if (is.null(internal$calories_burned_result)) {
+                return(build_loading_value_box(session$ns("calories_burned_box"), "Calories Burned"))
             }
-            
-            df <- total_calories_data()
+
+            df <- calories_burned_data()
             req(internal$start_date)
-            
+
             if (NROW(df) == 0) {
-                return(build_no_data_value_box(session$ns("total_calories_box"), "Calories Burned"))
+                return(build_no_data_value_box(session$ns("calories_burned_box"), "Calories Burned"))
             }
-            
+
             avg_kcal <- round(mean(df$total_calories_kcal, na.rm = TRUE))
-            
+
             latest_reading <- df |>
                 filter(!is.na(total_calories_kcal)) |>
                 arrange(desc(date)) |>
                 slice(1)
-            
+
             value_box(
-                id              = session$ns("total_calories_box"),
+                id              = session$ns("calories_burned_box"),
                 title           = "Calories Burned",
                 value           = HTML(glue(
                     '{format(avg_kcal, big.mark = ",")}<span class="valuebox-subtext"> kcal/day</span>'
@@ -566,7 +566,7 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 if (NROW(latest_reading) > 0) {
                     glue("{format(round(latest_reading$total_calories_kcal), big.mark = ',')} kcal latest")
                 },
-                showcase        = plotlyOutput(session$ns("total_calories_plot"), height = "100%"),
+                showcase        = plotlyOutput(session$ns("calories_burned_plot"), height = "100%"),
                 showcase_layout = showcase_left_center(width                  = 0.5,
                                                        width_full_screen      = "100%",
                                                        max_height             = "150px",
@@ -574,14 +574,14 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 full_screen     = TRUE
             )
         })
-        
-        output$total_calories_plot <- renderPlotly({
-            df <- total_calories_data()
+
+        output$calories_burned_plot <- renderPlotly({
+            df <- calories_burned_data()
             req(df)
             req(NROW(df) > 0)
-            
-            build_total_calories_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
-                                      full_screen = isTRUE(input$total_calories_box_full_screen))
+
+            build_calories_burned_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
+                                      full_screen = isTRUE(input$calories_burned_box_full_screen))
         })
         
         output$exercise_table <- renderReactable({
