@@ -8,8 +8,8 @@ library(plotly)
 library(reactable)
 library(later)
 
-# Pure calc_*()/build_*()/format_*() helpers and display constants (EXERCISE_TYPE_GROUPS, HR_ZONE_ORDER,
-# HR_ZONES_TO_EXCLUDE, PLOT_AXIS_FONT_SIZE, SHOWCASE_MARGIN_*, DATE_RANGE_MODES) live in R/metrics_helpers.R.
+# Pure calc_*()/build_*()/format_*() helpers and display constants (EXERCISE_TYPE_GROUPS, HEART_RATE_ZONE_ORDER,
+# HEART_RATE_ZONES_TO_EXCLUDE, PLOT_AXIS_FONT_SIZE, SHOWCASE_MARGIN_*, DATE_RANGE_MODES) live in R/metrics_helpers.R.
 
 # Allowed values for the `time_frame` module parameter.
 METRICS_TIME_FRAMES <- c("week", "month", "year", "custom")

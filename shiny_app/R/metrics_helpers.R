@@ -31,10 +31,10 @@ EXERCISE_TYPE_GROUPS <- list(
 # Optional display order for the "Heart Rate Zones" value box summary lines, e.g. c("PEAK", "VIGOROUS", "MODERATE",
 # "LIGHT") - these are the confirmed HeartRateZoneType values as of this writing. Zones not listed fall back to being
 # sorted by descending total time after the listed zones. Set to NULL to sort all zones by descending total time.
-HR_ZONE_ORDER <- c("MODERATE", "VIGOROUS", "PEAK")
+HEART_RATE_ZONE_ORDER <- c("MODERATE", "VIGOROUS", "PEAK")
 
 # Heart rate zones excluded from the "Heart Rate Zones" plot and summary.
-HR_ZONES_TO_EXCLUDE <- c("LIGHT")
+HEART_RATE_ZONES_TO_EXCLUDE <- c("LIGHT")
 
 PLOT_AXIS_FONT_SIZE <- 10
 
@@ -49,15 +49,15 @@ SHOWCASE_MARGIN_SMALL       <- list(t = 4,  r = 4,  b = 4,  l = 4)
 BAR_WIDTH_MS_DAY <- (0.7 * 24 * 60 * 60 * 1000)
 
 # Muted accent colors, one per single-series showcase plot.
-PLOT_COLOR_STEPS          <- "#6C8EAD"
-PLOT_COLOR_STEPS_GOAL     <- "#C17767"
-PLOT_COLOR_EXERCISE_GOAL  <- "#B08D57"
-PLOT_COLOR_RESTING_HR     <- "#B97375"
-PLOT_COLOR_CALORIES_BURNED <- "#5E8C82"
+PLOT_COLOR_STEPS              <- "#6C8EAD"
+PLOT_COLOR_STEPS_GOAL         <- "#C17767"
+PLOT_COLOR_EXERCISE_GOAL      <- "#B08D57"
+PLOT_COLOR_RESTING_HEART_RATE <- "#B97375"
+PLOT_COLOR_CALORIES_BURNED    <- "#5E8C82"
 
-# Maps HR_ZONE_ORDER values to colors, light to dark by intensity. Zones absent from this map fall back to plotly's
-# default color cycling.
-HR_ZONE_COLORS <- c(
+# Maps HEART_RATE_ZONE_ORDER values to colors, light to dark by intensity. Zones absent from this map fall back to
+# plotly's default color cycling.
+HEART_RATE_ZONE_COLORS <- c(
     MODERATE = "#D4A373",
     VIGOROUS = "#BC6C55",
     PEAK     = "#8B4049"
@@ -552,8 +552,8 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
         type = "scatter",
         mode = "lines+markers",
         name = "Resting Heart Rate",
-        line   = list(color = PLOT_COLOR_RESTING_HR),
-        marker = list(color = PLOT_COLOR_RESTING_HR, size = 5)
+        line   = list(color = PLOT_COLOR_RESTING_HEART_RATE),
+        marker = list(color = PLOT_COLOR_RESTING_HEART_RATE, size = 5)
     ) |>
         layout(
             title     = chrome$title,
@@ -583,17 +583,17 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
 #' @return plotly object
 build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
     df <- df |>
-        filter(!(heart_rate_zone %in% HR_ZONES_TO_EXCLUDE))
+        filter(!(heart_rate_zone %in% HEART_RATE_ZONES_TO_EXCLUDE))
     
     zone_defs <- zone_defs |>
-        filter(!(heart_rate_zone %in% HR_ZONES_TO_EXCLUDE))
+        filter(!(heart_rate_zone %in% HEART_RATE_ZONES_TO_EXCLUDE))
     
     zones <- unique(df$heart_rate_zone)
     
-    zone_order <- if (is.null(HR_ZONE_ORDER)) {
+    zone_order <- if (is.null(HEART_RATE_ZONE_ORDER)) {
         sort(zones)
     } else {
-        c(HR_ZONE_ORDER[HR_ZONE_ORDER %in% zones], sort(zones[!(zones %in% HR_ZONE_ORDER)]))
+        c(HEART_RATE_ZONE_ORDER[HEART_RATE_ZONE_ORDER %in% zones], sort(zones[!(zones %in% HEART_RATE_ZONE_ORDER)]))
     }
     
     full_grid <- expand_grid(
@@ -652,7 +652,7 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         data   = plot_data,
         x      = x_vals,
         color  = ~heart_rate_zone,
-        colors = HR_ZONE_COLORS
+        colors = HEART_RATE_ZONE_COLORS
     ) |>
         add_trace(
             y             = ~minutes,
@@ -737,8 +737,8 @@ build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_s
 
 
 #' Build Time In Heart Rate Zones Summary Lines
-#'    One line per zone present in `df` (after excluding HR_ZONES_TO_EXCLUDE), showing average time per day over the
-#'    range, ordered per HR_ZONE_ORDER.
+#'    One line per zone present in `df` (after excluding HEART_RATE_ZONES_TO_EXCLUDE), showing average time per day over the
+#'    range, ordered per HEART_RATE_ZONE_ORDER.
 #'
 #' @param df - tibble with columns `heart_rate_zone` and `minutes`
 #' @param start_date - Date, inclusive start of the range
@@ -747,15 +747,15 @@ build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_s
 #' @return character vector - one formatted line per zone
 build_hr_zone_summary_lines <- function(df, start_date, end_date) {
     zone_totals <- df |>
-        filter(!(heart_rate_zone %in% HR_ZONES_TO_EXCLUDE)) |>
+        filter(!(heart_rate_zone %in% HEART_RATE_ZONES_TO_EXCLUDE)) |>
         group_by(heart_rate_zone) |>
         summarise(total_minutes = sum(minutes, na.rm = TRUE), .groups = "drop")
     
-    if (is.null(HR_ZONE_ORDER)) {
+    if (is.null(HEART_RATE_ZONE_ORDER)) {
         zone_totals <- zone_totals |>
             arrange(desc(total_minutes))
     } else {
-        ordered_zones   <- HR_ZONE_ORDER[HR_ZONE_ORDER %in% zone_totals$heart_rate_zone]
+        ordered_zones   <- HEART_RATE_ZONE_ORDER[HEART_RATE_ZONE_ORDER %in% zone_totals$heart_rate_zone]
         unordered_zones <- zone_totals |>
             filter(!(heart_rate_zone %in% ordered_zones)) |>
             arrange(desc(total_minutes)) |>

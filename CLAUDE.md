@@ -20,8 +20,9 @@ The app has three modes, controlled by the `APP_CONFIG` env var (read from an `.
 # Offline (no .Renviron needed beyond APP_CONFIG=dev-offline and MOCK_LOCATION)
 shiny::runApp("shiny_app", launch.browser = TRUE)
 
-# Online dev (needs a project-root .Renviron with APP_CONFIG=dev-online, REDIRECT_URI pointing at the ngrok tunnel,
-# plus CLIENT_ID/CLIENT_SECRET/SCOPE/SESSION_ENCRYPTION_KEY) — fixed port required so ngrok has something to point at
+# Online dev (needs a project-root .Renviron with APP_CONFIG=dev-online, GOOGLE_HEALTH_REDIRECT_URI pointing at the
+# ngrok tunnel, plus GOOGLE_HEALTH_CLIENT_ID/GOOGLE_HEALTH_CLIENT_SECRET/GOOGLE_HEALTH_SCOPE/SESSION_ENCRYPTION_KEY)
+# — fixed port required so ngrok has something to point at
 shiny::runApp("shiny_app", port = 8100, launch.browser = TRUE)
 ```
 
@@ -78,7 +79,7 @@ steps/exercise goals) are lifted to `app.R`'s server as `reactiveVal`s and passe
 keeps its own per-tab state (selected date range, load stage, fetched results) internally.
 
 **Pure helpers vs. stateful module code.** `R/metrics_helpers.R` holds only pure `calc_*()`/`build_*()`/`format_*()`
-functions and display constants (`EXERCISE_TYPE_GROUPS`, `HR_ZONE_ORDER`, `HR_ZONE_COLORS`, `PLOT_AXIS_FONT_SIZE`,
+functions and display constants (`EXERCISE_TYPE_GROUPS`, `HEART_RATE_ZONE_ORDER`, `HEART_RATE_ZONE_COLORS`, `PLOT_AXIS_FONT_SIZE`,
 `DATE_RANGE_MODES`, etc.) — no reactivity, no `session`. `mod_metrics_display.R` is the only file with Shiny
 reactive/module code for the metrics display. When adding a new plot or calculation, put the pure logic in
 `metrics_helpers.R` and only the `render*`/`output$*` wiring in the module.

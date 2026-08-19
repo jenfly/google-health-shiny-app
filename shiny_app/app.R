@@ -16,16 +16,16 @@ source("R/metrics_helpers.R",     local = T)
 source("R/mod_metrics_display.R", local = T)
 
 
-APP_CONFIG    <- Sys.getenv("APP_CONFIG", unset = "dev-offline")
-MOCK_LOCATION <- Sys.getenv("MOCK_LOCATION")
-CLIENT_ID     <- Sys.getenv("CLIENT_ID")
-CLIENT_SECRET <- Sys.getenv("CLIENT_SECRET")
-REDIRECT_URI  <- Sys.getenv("REDIRECT_URI")
-SCOPE         <- Sys.getenv("SCOPE")
-AUTH_URL      <- "https://accounts.google.com/o/oauth2/v2/auth"
-TOKEN_URL     <- "https://oauth2.googleapis.com/token"
-USER_TZ       <- "America/Vancouver"
-NGROK_PORT    <- Sys.getenv("NGROK_PORT", unset = "8100")
+APP_CONFIG                  <- Sys.getenv("APP_CONFIG", unset = "dev-offline")
+MOCK_LOCATION               <- Sys.getenv("MOCK_LOCATION")
+GOOGLE_HEALTH_CLIENT_ID     <- Sys.getenv("GOOGLE_HEALTH_CLIENT_ID")
+GOOGLE_HEALTH_CLIENT_SECRET <- Sys.getenv("GOOGLE_HEALTH_CLIENT_SECRET")
+GOOGLE_HEALTH_REDIRECT_URI  <- Sys.getenv("GOOGLE_HEALTH_REDIRECT_URI")
+GOOGLE_HEALTH_SCOPE         <- Sys.getenv("GOOGLE_HEALTH_SCOPE")
+GOOGLE_HEALTH_AUTH_URL      <- "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_HEALTH_TOKEN_URL     <- "https://oauth2.googleapis.com/token"
+USER_TZ                     <- "America/Vancouver"
+NGROK_PORT                  <- Sys.getenv("NGROK_PORT", unset = "8100")
 
 # dev-online needs a stable HTTPS tunnel for the OAuth redirect - start it here instead of requiring it to be run
 # manually (see README's "ngrok Setup for Local OAuth Testing"). Run with a fixed `port` matching NGROK_PORT, e.g.
@@ -34,7 +34,7 @@ ngrok_start_error <- NULL
 ngrok_process <- NULL
 if (identical(APP_CONFIG, "dev-online")) {
     ngrok_process <- tryCatch(
-        start_ngrok_tunnel(extract_ngrok_domain(REDIRECT_URI), NGROK_PORT),
+        start_ngrok_tunnel(extract_ngrok_domain(GOOGLE_HEALTH_REDIRECT_URI), NGROK_PORT),
         error = function(e) {
             ngrok_start_error <<- conditionMessage(e)
             NULL

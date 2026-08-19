@@ -4,10 +4,10 @@ library(processx)
 
 # Requires ngrok on PATH with an authtoken configured - see README's "ngrok Setup for Local OAuth Testing".
 
-#' Extract The ngrok Domain From REDIRECT_URI
+#' Extract The ngrok Domain From GOOGLE_HEALTH_REDIRECT_URI
 #'    e.g. "https://foo.ngrok-free.dev/" -> "foo.ngrok-free.dev"
 #'
-#' @param redirect_uri - character, the app's REDIRECT_URI env var
+#' @param redirect_uri - character, the app's GOOGLE_HEALTH_REDIRECT_URI env var
 #'
 #' @return character
 extract_ngrok_domain <- function(redirect_uri) {

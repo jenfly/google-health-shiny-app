@@ -41,8 +41,8 @@ rsconnect::deployApp(appDir = "shiny_app", appName = "google-health-dashboard")
 shiny::runApp("shiny_app", port = 8100, launch.browser = T)
 ```
 
-The app starts the ngrok tunnel itself on launch (using `REDIRECT_URI`'s domain and `NGROK_PORT`) and stops it when
-the app stops - no need to run `ngrok` manually.
+The app starts the ngrok tunnel itself on launch (using `GOOGLE_HEALTH_REDIRECT_URI`'s domain and `NGROK_PORT`) and
+stops it when the app stops - no need to run `ngrok` manually.
 
 ## Offline Development
 
@@ -103,10 +103,10 @@ Create a `shiny_app/.Renviron` file:
 ```
 APP_CONFIG=deployed
 
-CLIENT_ID=<client ID from step 4>
-CLIENT_SECRET=<client secret from step 4>
-REDIRECT_URI=<same redirect URI registered in step 4, trailing slash>
-SCOPE="https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly"
+GOOGLE_HEALTH_CLIENT_ID=<client ID from step 4>
+GOOGLE_HEALTH_CLIENT_SECRET=<client secret from step 4>
+GOOGLE_HEALTH_REDIRECT_URI=<same redirect URI registered in step 4, trailing slash>
+GOOGLE_HEALTH_SCOPE="https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly"
 SESSION_ENCRYPTION_KEY=<key from step 5>
 ```
 
@@ -116,8 +116,8 @@ Don't commit `.Renviron` to source control.
 ## Notes
 
 - Users not added as test users get a login failure with no clear error message.
-- If the redirect URI registered in the Cloud console doesn't exactly match `REDIRECT_URI` (including the trailing
-  slash), the OAuth exchange will fail with a `redirect_uri_mismatch` error.
+- If the redirect URI registered in the Cloud console doesn't exactly match `GOOGLE_HEALTH_REDIRECT_URI` (including
+  the trailing slash), the OAuth exchange will fail with a `redirect_uri_mismatch` error.
 
 ---
 
@@ -163,7 +163,7 @@ Create `.Renviron` file in the project root folder:
 
 ```
 APP_CONFIG=dev-online
-REDIRECT_URI=https://your-dev-domain.ngrok-free.dev
+GOOGLE_HEALTH_REDIRECT_URI=https://your-dev-domain.ngrok-free.dev
 # other variables same as in shiny_app/.Renviron
 ```
 

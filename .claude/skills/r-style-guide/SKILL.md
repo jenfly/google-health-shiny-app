@@ -18,7 +18,7 @@ than defaulting to tidyverse style or your own preferences.
   are the exception, since they mirror the API's own vocabulary rather than being an invented abbreviation.
 - Keep names consistent across the codebase for the same concept — don't alternate between e.g. `time_frame` and
   `period` for the same thing. This applies to R variable/function names and to UI-facing labels alike.
-- Constants and app-wide/global config: `SCREAMING_SNAKE_CASE` (`APP_CONFIG`, `HR_ZONE_ORDER`, `LOAD_STAGE_STEPS`,
+- Constants and app-wide/global config: `SCREAMING_SNAKE_CASE` (`APP_CONFIG`, `HEART_RATE_ZONE_ORDER`, `LOAD_STAGES`,
   `NAV_BUTTON_STYLE`), defined at the top of the file, one per line, often with a comment above explaining what it
   controls.
 - Booleans get a plain descriptive name, not a forced `is_`/`has_` prefix: `show_settings`, `stage_already_fetched`,

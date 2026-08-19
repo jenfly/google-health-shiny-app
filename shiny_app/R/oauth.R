@@ -1,17 +1,17 @@
 library(httr2)
 
-# Requires CLIENT_ID, CLIENT_SECRET, REDIRECT_URI, SCOPE, AUTH_URL, and TOKEN_URL to be defined in the global
-# environment.
+# Requires GOOGLE_HEALTH_CLIENT_ID, GOOGLE_HEALTH_CLIENT_SECRET, GOOGLE_HEALTH_REDIRECT_URI, GOOGLE_HEALTH_SCOPE,
+# GOOGLE_HEALTH_AUTH_URL, and GOOGLE_HEALTH_TOKEN_URL to be defined in the global environment.
 
 #' Build Google OAuth2 Authorization URL
 #'
 #' @return character - the full authorization URL to redirect the user to
 build_auth_url <- function() {
     params <- list(
-        client_id = CLIENT_ID,
-        redirect_uri = REDIRECT_URI,
+        client_id = GOOGLE_HEALTH_CLIENT_ID,
+        redirect_uri = GOOGLE_HEALTH_REDIRECT_URI,
         response_type = "code",
-        scope = SCOPE,
+        scope = GOOGLE_HEALTH_SCOPE,
         access_type = "offline",
         prompt = "consent"
     )
@@ -20,7 +20,7 @@ build_auth_url <- function() {
                names(params), params),
         collapse = "&"
     )
-    paste0(AUTH_URL, "?", query)
+    paste0(GOOGLE_HEALTH_AUTH_URL, "?", query)
 }
 
 
@@ -30,12 +30,12 @@ build_auth_url <- function() {
 #'
 #' @return list - parsed token response body (access_token, refresh_token, etc)
 exchange_code <- function(code) {
-    resp <- request(TOKEN_URL) |>
+    resp <- request(GOOGLE_HEALTH_TOKEN_URL) |>
         req_body_form(
             code = code,
-            client_id = CLIENT_ID,
-            client_secret = CLIENT_SECRET,
-            redirect_uri = REDIRECT_URI,
+            client_id = GOOGLE_HEALTH_CLIENT_ID,
+            client_secret = GOOGLE_HEALTH_CLIENT_SECRET,
+            redirect_uri = GOOGLE_HEALTH_REDIRECT_URI,
             grant_type = "authorization_code"
         ) |>
         req_perform()
@@ -49,10 +49,10 @@ exchange_code <- function(code) {
 #'
 #' @return list or NULL - parsed token response body, or NULL on failure
 refresh_token <- function(refresh_token_value) {
-    resp <- request(TOKEN_URL) |>
+    resp <- request(GOOGLE_HEALTH_TOKEN_URL) |>
         req_body_form(
-            client_id = CLIENT_ID,
-            client_secret = CLIENT_SECRET,
+            client_id = GOOGLE_HEALTH_CLIENT_ID,
+            client_secret = GOOGLE_HEALTH_CLIENT_SECRET,
             refresh_token = refresh_token_value,
             grant_type = "refresh_token"
         ) |>
