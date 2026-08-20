@@ -142,7 +142,6 @@ read_mock_sleep <- function(start_date, end_date) {
             df |>
                 mutate(
                     date                    = as_date(date),
-                    # No offset in the CSV text - parse explicitly as UTC.
                     start_time_utc          = ymd_hms(start_time_utc, tz = "UTC"),
                     end_time_utc            = ymd_hms(end_time_utc, tz = "UTC"),
                     sleep_stage             = as.character(sleep_stage),
@@ -157,7 +156,6 @@ read_mock_sleep <- function(start_date, end_date) {
         }
     )
 
-    # Zero-row template ensures consistent columns/types.
     sleep_columns_template <- tibble(
         date                    = as.Date(character()),
         start_time_utc          = as.POSIXct(character(), tz = "UTC"),

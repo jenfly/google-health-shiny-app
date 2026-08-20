@@ -2,8 +2,8 @@ library(shiny)
 library(glue)
 
 #' Build A CSV Download Handler
-#'    Fetches data via fetch_fn over the current date range, writing the result to CSV. Wraps the fetch in tryCatch so a
-#'    failure shows a notification and halts the download instead of writing an empty or broken file.
+#'    Wraps the fetch in tryCatch so a failure shows a notification and halts the download instead of writing an
+#'    empty or broken file.
 #'
 #' @param fetch_fn - function(access_token, start_date, end_date) - a get_daily_*()/get_exercise_data() data-fetching
 #'   function

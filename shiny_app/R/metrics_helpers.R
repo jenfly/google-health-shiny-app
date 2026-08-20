@@ -631,10 +631,10 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
 
 
 #' Build Weight Line Plot
-#'    Weight is logged sporadically (sometimes every 1-2 weeks or less), so like build_resting_heart_rate_plot(),
-#'    this never zero-fills or interpolates missing days - only rows actually present in `df` are plotted, against
-#'    a pinned full-period x-axis so isolated points still land in the right place across gaps. Draws an optional
-#'    horizontal reference line at weight_goal lbs, omitted if weight_goal is NULL or NA.
+#'    Weight might be logged sporadically, so like build_resting_heart_rate_plot(), this never zero-fills or
+#'    interpolates missing days - only rows actually present in `df` are plotted, against a pinned full-period
+#'    x-axis so isolated points still land in the right place across gaps. Draws an optional horizontal reference
+#'    line at weight_goal lbs, omitted if weight_goal is NULL or NA.
 #'
 #' @param df - tibble with columns `date` and `weight_lbs`, already trimmed to the selected period
 #' @param time_frame - one of "week", "month", "year", "custom"

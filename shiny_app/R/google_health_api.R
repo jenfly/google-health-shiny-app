@@ -311,7 +311,6 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
     bind_rows(exercise_columns_template, parsed_rows) |>
         # Drop duplicates from overlapping chunk windows; sessions are identified by start time + type.
         distinct(start_time_utc, exercise_type, .keep_all = TRUE) |>
-        # Trim to the requested range using the local `date` column.
         filter((date >= start_date) & (date <= end_date)) |>
         arrange(start_time_utc)
 }
@@ -404,12 +403,7 @@ get_sleep_data <- function(access_token, start_date, end_date, page_size = 25, m
 
         session_start_utc <- ymd_hms(sleep_point$interval$startTime, tz = "UTC")
         session_end_utc   <- ymd_hms(sleep_point$interval$endTime, tz = "UTC")
-        # Dated by wake-up time, not bedtime - unlike exercise (which happens entirely within one day), a sleep
-        # session spans midnight, and bedtimes cluster close to it. Dating by start time let two different nights
-        # land on the same calendar date (one with a just-after-midnight bedtime, one with a just-before-midnight
-        # bedtime) while the day between them got none - confirmed against real fetched data, not just reasoned
-        # about. Wake-up time doesn't have that clustering problem, and matches how Fitbit/Apple Health both
-        # report "last night's sleep" under the morning you woke up.
+        # Dated by wake-up time, not bedtime - see the date-attribution note in the Roxygen doc above.
         session_date      <- as_date(with_tz(session_end_utc, tzone = USER_TZ))
 
         summary <- sleep_point$summary
@@ -438,7 +432,6 @@ get_sleep_data <- function(access_token, start_date, end_date, page_size = 25, m
         map_dfr(stages, function(stage) build_row(stage$type, as.numeric(stage$minutes)))
     }
 
-    # Zero-row template ensures consistent columns/types even with no results.
     sleep_columns_template <- tibble(
         date                    = as.Date(character()),
         start_time_utc          = as.POSIXct(character(), tz = "UTC"),
@@ -552,8 +545,8 @@ get_daily_resting_heart_rate <- function(access_token, start_date, end_date, pag
 #'    documented for this field, so chunk windows aren't padded here the way `get_exercise_data()`'s are - revisit
 #'    if Fitbit-sourced weight entries turn out to need it.
 #'
-#'    Missing days/weeks are left as genuinely absent rows, not coalesced to 0 or interpolated - weight is logged
-#'    sporadically (sometimes every 1-2 weeks or less), so most date ranges will have few or zero rows.
+#'    Weight might be logged sporadically, so missing days/weeks are left as genuinely absent rows, not coalesced to
+#'    0 or interpolated.
 #'
 #' @param access_token OAuth2 access token (character) with the googlehealth.health_metrics_and_measurements read scope.
 #' @param start_date Date or "YYYY-MM-DD" string, inclusive.
@@ -622,7 +615,6 @@ get_weight_data <- function(access_token, start_date, end_date, page_size = 1000
         )
     }
 
-    # Zero-row template ensures consistent columns/types even with no results.
     weight_columns_template <- tibble(
         date            = as.Date(character()),
         sample_time_utc = as.POSIXct(character(), tz = "UTC"),
@@ -644,9 +636,9 @@ get_weight_data <- function(access_token, start_date, end_date, page_size = 1000
 #'    Wraps get_weight_data() with a simple contiguous-range cache. mod_metrics_display.R's four tab instances
 #'    (week/month/year/custom) each independently request their own padded lookback window for the "latest known
 #'    weight" value-box fallback (see WEIGHT_LOOKBACK_PAD_DAYS) - those windows overlap heavily, so without this,
-#'    visiting all four tabs re-fetches largely the same 2+ years of weight history four times. `weight_cache` is a
-#'    plain (non-reactive) environment shared by reference across all four instances for one session - created once
-#'    in app.R and passed into every metrics_display_server() call, not a reactive value.
+#'    visiting all four tabs re-fetches largely the same weight history four times. `weight_cache` is a plain
+#'    (non-reactive) environment shared by reference across all four instances for one session - created once in
+#'    app.R and passed into every metrics_display_server() call, not a reactive value.
 #'
 #'    The cache tracks a single contiguous [weight_cache$start, weight_cache$end] interval. A request fully inside
 #'    that interval is served entirely from the cached data with no API call. Otherwise only the missing portion -

@@ -18,8 +18,8 @@ METRICS_TIME_FRAMES <- c("week", "month", "year", "custom")
 CUSTOM_DEFAULT_MONTHS_BACK <- 3
 
 # How far before the selected period's start the weight fetch stage reaches back, so the value box can fall back to
-# the most recently logged weight when the period itself has no reading - weight is logged sporadically (sometimes
-# every 1-2 weeks or less), so most periods will have few or zero rows on their own.
+# the most recently logged weight when the period itself has no reading - weight might be logged sporadically, so a
+# period can easily have zero rows on its own.
 WEIGHT_LOOKBACK_PAD_DAYS <- 730
 
 NAV_BUTTON_STYLE <- "padding: 2px 8px; margin-left: 6px;"
@@ -98,10 +98,8 @@ metrics_display_ui <- function(id, time_frame) {
 #' @param exercise_goal - reactive expression returning the app-wide daily exercise minutes goal (numeric or NULL)
 #' @param weight_goal - reactive expression returning the app-wide target weight in lbs (numeric or NULL)
 #' @param weight_cache - a plain (non-reactive) environment with `data`/`start`/`end` fields, shared by reference
-#'   across all four metrics_display_server() instances for one session - see get_weight_data_cached() in
-#'   google_health_api.R. Created once in app.R and passed identically to every instance so the four tabs' largely-
-#'   overlapping padded lookback windows (see WEIGHT_LOOKBACK_PAD_DAYS) share one cache instead of each independently
-#'   re-fetching years of mostly-the-same weight history.
+#'   across all four metrics_display_server() instances for one session, created once in app.R - see
+#'   get_weight_data_cached() in google_health_api.R for why this is shared rather than per-instance.
 #'
 #' @return NULL
 metrics_display_server <- function(id, time_frame, access_token, active_tab, date_range_mode, week_start_day,
@@ -158,10 +156,7 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             list(field = "sleep_result", fetch = function(access_token, start_date, end_date) {
                 list(data = get_sleep_data(access_token = access_token, start_date = start_date, end_date = end_date))
             }),
-            # Fetches a padded lookback window (not just the selected period) so the value box can fall back to the
-            # most recently logged weight when the period itself has no reading - see WEIGHT_LOOKBACK_PAD_DAYS.
-            # Routed through get_weight_data_cached() (shared `weight_cache`) rather than get_weight_data() directly,
-            # since all four tabs' padded windows overlap heavily - only the genuinely new portion gets fetched.
+            # Padded lookback for the fallback value - see WEIGHT_LOOKBACK_PAD_DAYS and get_weight_data_cached().
             list(field = "weight_result", fetch = function(access_token, start_date, end_date) {
                 list(data = get_weight_data_cached(weight_cache, access_token,
                                                    start_date - days(WEIGHT_LOOKBACK_PAD_DAYS), end_date))
@@ -701,8 +696,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
         # ---- Weight ----
         # weight_data() covers a padded lookback window, not just the selected period (see WEIGHT_LOOKBACK_PAD_DAYS)
         # - if the period itself (period_df) has no reading, the box falls back to the most recent reading found in
-        # the padded window instead of a bare "no data" box, since most periods are expected to have zero rows given
-        # how sporadically weight is logged. The plot, unlike the box, only ever shows period_df - never the padding.
+        # the padded window instead of a bare "no data" box. The plot, unlike the box, only ever shows period_df -
+        # never the padding.
         output$weight <- renderUI({
             if (is.null(internal$weight_result)) {
                 return(build_loading_value_box(session$ns("weight_box"), "Weight"))
