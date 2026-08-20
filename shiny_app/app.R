@@ -176,7 +176,13 @@ server <- function(input, output, session) {
         req(input$main_nav)
         input$main_nav
     })
-    
+
+    # Reported by www/app.js on load and (debounced) on resize - NULL until the first report arrives, which
+    # resolve_axis_font_size() (R/metrics_helpers.R) already treats as "use the mobile default".
+    window_width <- reactive({
+        input$window_width
+    })
+
     observeEvent(get_cookie("date_range_mode"), {
         saved_mode <- get_cookie("date_range_mode")
         if (!is.null(saved_mode) && (saved_mode %in% DATE_RANGE_MODES)) {
@@ -248,7 +254,8 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           window_width    = window_width)
     metrics_display_server("month_metrics",
                            time_frame      = "month",
                            access_token    = access_token,
@@ -256,7 +263,8 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           window_width    = window_width)
     metrics_display_server("year_metrics",
                            time_frame      = "year",
                            access_token    = access_token,
@@ -264,7 +272,8 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           window_width    = window_width)
     metrics_display_server("custom_metrics",
                            time_frame      = "custom",
                            access_token    = access_token,
@@ -272,7 +281,8 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           window_width    = window_width)
     
     output$header <- renderUI({
         show_settings <- identical(APP_CONFIG, "dev-offline") || !is.null(token())
