@@ -311,20 +311,12 @@ server <- function(input, output, session) {
     output$header <- renderUI({
         show_settings <- identical(APP_CONFIG, "dev-offline") || !is.null(token())
 
-        # Week start only affects "week"'s calendar-mode boundary (see calc_start_date()), so disable it in lookback
-        # mode rather than leaving a setting on screen that has no effect.
         week_start_input <- radioButtons(
             "week_start_day",
-            label    = tooltip(
-                tagList("Week Start", icon("circle-info")),
-                "For the Week view in Calendar date range mode"
-            ),
+            label    = "Week Start",
             choices  = setNames(WEEK_START_DAYS, WEEK_START_DAYS),
             selected = week_start_day()
         )
-        if (identical(date_range_mode(), "lookback")) {
-            week_start_input <- tagQuery(week_start_input)$find("input")$addAttrs(disabled = NA)$allTags()
-        }
 
         tags$div(style = "display: flex; align-items: center; justify-content: space-between;",
                  tags$h2("Google Health", style = "margin: 0;"),
