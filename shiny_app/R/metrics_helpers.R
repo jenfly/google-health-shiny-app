@@ -578,6 +578,84 @@ humanize_label <- function(label) {
 }
 
 
+#' Bucket A Single-Series Metric By Plot Granularity
+#'    Shared aggregation/gridding logic behind every single-series showcase plot (steps, resting heart rate, weight,
+#'    calories burned): at "week"/"month" granularity, averages `value_col` into calendar buckets and left-joins
+#'    onto a full period grid so an empty bucket (e.g. a future month) renders as a gap instead of being silently
+#'    dropped; at "day" granularity, `df` passes through unchanged. The average is computed over whatever rows `df`
+#'    already contains, so a caller that wants missing days zero-filled (e.g. build_steps_plot()) must zero-fill
+#'    `df` itself before calling this - this helper doesn't decide that for its caller.
+#'
+#' @param df - tibble with columns `date` and `value_col`
+#' @param value_col - character, the column in `df` to average/plot
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
+#' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
+#' @param month_title - character, plot title to use at "month" granularity
+#' @param week_title - character, plot title to use at "week" granularity
+#' @param day_title - character, plot title to use at "day" granularity
+#'
+#' @return list with `plot_data` (tibble, includes a `value` column), `x_vals`, `plot_title`, and `x_axis` (a
+#'   plotly xaxis spec)
+bucket_single_series <- function(df, value_col, granularity, date_range_mode, period_start, period_end,
+                                 week_start_day, full_screen, axis_font_size, month_title, week_title, day_title) {
+    if (identical(granularity, "month")) {
+        monthly <- df |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month) |>
+            summarise(value = mean(.data[[value_col]], na.rm = TRUE), .groups = "drop")
+
+        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+
+        plot_data <- full_months_grid |>
+            left_join(monthly, by = "month") |>
+            arrange(month)
+
+        list(
+            plot_data  = plot_data,
+            x_vals     = match(plot_data$month, full_months_grid$month),
+            plot_title = month_title,
+            x_axis     = build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+        )
+    } else if (identical(granularity, "week")) {
+        weekly <- df |>
+            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
+            group_by(week) |>
+            summarise(value = mean(.data[[value_col]], na.rm = TRUE), .groups = "drop")
+
+        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
+
+        plot_data <- tibble(week = weeks_grid) |>
+            left_join(weekly, by = "week") |>
+            arrange(week)
+
+        list(
+            plot_data  = plot_data,
+            x_vals     = match(plot_data$week, weeks_grid),
+            plot_title = week_title,
+            x_axis     = build_week_x_axis(weeks_grid, full_screen, axis_font_size)
+        )
+    } else {
+        plot_data <- df |>
+            arrange(date) |>
+            mutate(value = .data[[value_col]])
+
+        list(
+            plot_data  = plot_data,
+            x_vals     = plot_data$date,
+            plot_title = day_title,
+            x_axis     = build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
+        )
+    }
+}
+
+
 #' Build Steps Bar Plot
 #'    Daily steps at "day" granularity, or avg steps per day by week/month at "week"/"month" granularity - see
 #'    resolve_plot_granularity(). Includes a reference line at steps_goal steps/day, omitted if steps_goal is NULL or
@@ -598,49 +676,13 @@ humanize_label <- function(label) {
 #' @return plotly object
 build_steps_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day, steps_goal,
                              full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(granularity, "month")) {
-        monthly_steps <- df |>
-            mutate(month = floor_date(date, unit = "month")) |>
-            group_by(month) |>
-            summarise(steps = mean(steps, na.rm = TRUE), .groups = "drop")
+    bucketed <- bucket_single_series(df, "steps", granularity, date_range_mode, period_start, period_end,
+                                     week_start_day, full_screen, axis_font_size,
+                                     month_title = "Avg Steps per Day", week_title = "Avg Steps per Day",
+                                     day_title   = "Steps")
 
-        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
-
-        plot_data <- full_months_grid |>
-            left_join(monthly_steps, by = "month") |>
-            arrange(month)
-
-        x_vals     <- match(plot_data$month, full_months_grid$month)
-        plot_title <- "Avg Steps per Day"
-        bar_width  <- NULL
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
-    } else if (identical(granularity, "week")) {
-        weekly_steps <- df |>
-            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
-            group_by(week) |>
-            summarise(steps = mean(steps, na.rm = TRUE), .groups = "drop")
-
-        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
-
-        plot_data <- tibble(week = weeks_grid) |>
-            left_join(weekly_steps, by = "week") |>
-            arrange(week)
-
-        x_vals     <- match(plot_data$week, weeks_grid)
-        plot_title <- "Avg Steps per Day"
-        bar_width  <- NULL
-        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
-    } else {
-        plot_data <- df |>
-            arrange(date)
-
-        x_vals     <- plot_data$date
-        plot_title <- "Steps"
-        bar_width  <- BAR_WIDTH_MS_DAY
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
-    }
-
-    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
+    chrome    <- showcase_chrome(full_screen, bucketed$plot_title, axis_font_size)
+    bar_width <- if (identical(granularity, "day")) BAR_WIDTH_MS_DAY else NULL
 
     goal_shapes <- if (!is.null(steps_goal) && !is.na(steps_goal)) {
         list(
@@ -658,8 +700,8 @@ build_steps_plot <- function(df, granularity, date_range_mode, period_start, per
     } else {
         list()
     }
-    
-    plot_ly(x = x_vals, y = plot_data$steps) |>
+
+    plot_ly(x = bucketed$x_vals, y = bucketed$plot_data$value) |>
         add_trace(
             type   = "bar",
             name   = "Steps",
@@ -668,7 +710,7 @@ build_steps_plot <- function(df, granularity, date_range_mode, period_start, per
         ) |>
         layout(
             title     = chrome$title,
-            xaxis     = x_axis,
+            xaxis     = bucketed$x_axis,
             yaxis     = showcase_yaxis(full_screen, axis_font_size),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
@@ -697,53 +739,16 @@ build_steps_plot <- function(df, granularity, date_range_mode, period_start, per
 #' @return plotly object
 build_resting_heart_rate_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day,
                                           full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(granularity, "month")) {
-        monthly_bpm <- df |>
-            mutate(month = floor_date(date, unit = "month")) |>
-            group_by(month) |>
-            summarise(resting_heart_rate_bpm = mean(resting_heart_rate_bpm, na.rm = TRUE), .groups = "drop")
+    bucketed <- bucket_single_series(df, "resting_heart_rate_bpm", granularity, date_range_mode, period_start,
+                                     period_end, week_start_day, full_screen, axis_font_size,
+                                     month_title = "Avg Resting Heart Rate", week_title = "Avg Resting Heart Rate",
+                                     day_title   = "Resting Heart Rate")
 
-        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+    chrome <- showcase_chrome(full_screen, bucketed$plot_title, axis_font_size)
 
-        plot_data <- full_months_grid |>
-            left_join(monthly_bpm, by = "month") |>
-            arrange(month)
-
-        x_vals     <- match(plot_data$month, full_months_grid$month)
-        y_vals     <- plot_data$resting_heart_rate_bpm
-        plot_title <- "Avg Resting Heart Rate"
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
-    } else if (identical(granularity, "week")) {
-        weekly_bpm <- df |>
-            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
-            group_by(week) |>
-            summarise(resting_heart_rate_bpm = mean(resting_heart_rate_bpm, na.rm = TRUE), .groups = "drop")
-
-        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
-
-        plot_data <- tibble(week = weeks_grid) |>
-            left_join(weekly_bpm, by = "week") |>
-            arrange(week)
-
-        x_vals     <- match(plot_data$week, weeks_grid)
-        y_vals     <- plot_data$resting_heart_rate_bpm
-        plot_title <- "Avg Resting Heart Rate"
-        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
-    } else {
-        plot_data <- df |>
-            arrange(date)
-
-        x_vals     <- plot_data$date
-        y_vals     <- plot_data$resting_heart_rate_bpm
-        plot_title <- "Resting Heart Rate"
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
-    }
-    
-    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
-    
     plot_ly(
-        x    = x_vals,
-        y    = y_vals,
+        x    = bucketed$x_vals,
+        y    = bucketed$plot_data$value,
         type = "scatter",
         mode = "lines+markers",
         name = "Resting Heart Rate",
@@ -752,7 +757,7 @@ build_resting_heart_rate_plot <- function(df, granularity, date_range_mode, peri
     ) |>
         layout(
             title     = chrome$title,
-            xaxis     = x_axis,
+            xaxis     = bucketed$x_axis,
             yaxis     = showcase_yaxis(full_screen, axis_font_size),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
@@ -783,49 +788,11 @@ build_resting_heart_rate_plot <- function(df, granularity, date_range_mode, peri
 #' @return plotly object
 build_weight_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day, weight_goal,
                               full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(granularity, "month")) {
-        monthly_weight <- df |>
-            mutate(month = floor_date(date, unit = "month")) |>
-            group_by(month) |>
-            summarise(weight_lbs = mean(weight_lbs, na.rm = TRUE), .groups = "drop")
+    bucketed <- bucket_single_series(df, "weight_lbs", granularity, date_range_mode, period_start, period_end,
+                                     week_start_day, full_screen, axis_font_size,
+                                     month_title = "Avg Weight", week_title = "Avg Weight", day_title = "Weight")
 
-        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
-
-        plot_data <- full_months_grid |>
-            left_join(monthly_weight, by = "month") |>
-            arrange(month)
-
-        x_vals     <- match(plot_data$month, full_months_grid$month)
-        y_vals     <- plot_data$weight_lbs
-        plot_title <- "Avg Weight"
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
-    } else if (identical(granularity, "week")) {
-        weekly_weight <- df |>
-            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
-            group_by(week) |>
-            summarise(weight_lbs = mean(weight_lbs, na.rm = TRUE), .groups = "drop")
-
-        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
-
-        plot_data <- tibble(week = weeks_grid) |>
-            left_join(weekly_weight, by = "week") |>
-            arrange(week)
-
-        x_vals     <- match(plot_data$week, weeks_grid)
-        y_vals     <- plot_data$weight_lbs
-        plot_title <- "Avg Weight"
-        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
-    } else {
-        plot_data <- df |>
-            arrange(date)
-
-        x_vals     <- plot_data$date
-        y_vals     <- plot_data$weight_lbs
-        plot_title <- "Weight"
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
-    }
-
-    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
+    chrome <- showcase_chrome(full_screen, bucketed$plot_title, axis_font_size)
 
     goal_shapes <- if (!is.null(weight_goal) && !is.na(weight_goal)) {
         list(
@@ -845,8 +812,8 @@ build_weight_plot <- function(df, granularity, date_range_mode, period_start, pe
     }
 
     plot_ly(
-        x    = x_vals,
-        y    = y_vals,
+        x    = bucketed$x_vals,
+        y    = bucketed$plot_data$value,
         type = "scatter",
         mode = "lines+markers",
         name = "Weight",
@@ -855,7 +822,7 @@ build_weight_plot <- function(df, granularity, date_range_mode, period_start, pe
     ) |>
         layout(
             title     = chrome$title,
-            xaxis     = x_axis,
+            xaxis     = bucketed$x_axis,
             yaxis     = showcase_yaxis(full_screen, axis_font_size),
             shapes    = goal_shapes,
             margin    = chrome$margin,
@@ -1024,50 +991,17 @@ build_heart_rate_zones_plot <- function(df, zone_defs, granularity, date_range_m
 #' @return plotly object
 build_calories_burned_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day,
                                        full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(granularity, "month")) {
-        monthly_calories <- df |>
-            mutate(month = floor_date(date, unit = "month")) |>
-            group_by(month) |>
-            summarise(total_calories_kcal = mean(total_calories_kcal, na.rm = TRUE), .groups = "drop")
+    bucketed <- bucket_single_series(df, "total_calories_kcal", granularity, date_range_mode, period_start,
+                                     period_end, week_start_day, full_screen, axis_font_size,
+                                     month_title = "Avg Calories Burned per Day",
+                                     week_title  = "Avg Calories Burned per Day",
+                                     day_title   = "Calories Burned")
 
-        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
-
-        plot_data <- full_months_grid |>
-            left_join(monthly_calories, by = "month") |>
-            arrange(month)
-
-        x_vals     <- match(plot_data$month, full_months_grid$month)
-        plot_title <- "Avg Calories Burned per Day"
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
-    } else if (identical(granularity, "week")) {
-        weekly_calories <- df |>
-            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
-            group_by(week) |>
-            summarise(total_calories_kcal = mean(total_calories_kcal, na.rm = TRUE), .groups = "drop")
-
-        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
-
-        plot_data <- tibble(week = weeks_grid) |>
-            left_join(weekly_calories, by = "week") |>
-            arrange(week)
-
-        x_vals     <- match(plot_data$week, weeks_grid)
-        plot_title <- "Avg Calories Burned per Day"
-        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
-    } else {
-        plot_data <- df |>
-            arrange(date)
-
-        x_vals     <- plot_data$date
-        plot_title <- "Calories Burned"
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
-    }
-
-    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
+    chrome <- showcase_chrome(full_screen, bucketed$plot_title, axis_font_size)
 
     plot_ly(
-        x    = x_vals,
-        y    = plot_data$total_calories_kcal,
+        x    = bucketed$x_vals,
+        y    = bucketed$plot_data$value,
         type = "scatter",
         mode = "lines+markers",
         name = "Calories Burned",
@@ -1076,7 +1010,7 @@ build_calories_burned_plot <- function(df, granularity, date_range_mode, period_
     ) |>
         layout(
             title     = chrome$title,
-            xaxis     = x_axis,
+            xaxis     = bucketed$x_axis,
             yaxis     = showcase_yaxis(full_screen, axis_font_size),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
