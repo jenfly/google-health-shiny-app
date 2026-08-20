@@ -438,10 +438,13 @@ server <- function(input, output, session) {
         date_range   = download_date_range
     )
 
-    # A reload (rather than just clearing token()) ensures no stale OAuth redirect state lingers in the URL or
-    # reactive graph.
+    # token(NULL) is what switches output$content/output$header back to the login screen - do this directly rather
+    # than relying solely on session$reload() to reinitialize it, since remove_cookie()/reload() are separate
+    # WebSocket messages with no guaranteed completion ordering on the client. The reload still runs afterward to
+    # clear any stale OAuth redirect state lingering in the URL or reactive graph.
     observeEvent(input$logout, {
         auth_log("logout: removing session cookie")
+        token(NULL)
         remove_cookie("google_health_session")
         session$reload()
     })
