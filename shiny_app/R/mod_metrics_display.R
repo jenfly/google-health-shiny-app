@@ -147,7 +147,20 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
 
             NULL
         }
-        
+
+        #' Resolve A Plot's Axis Font Size From Its Own Rendered Width
+        #'    Reads the given plot output's live width from Shiny's built-in clientData (populated for any bound
+        #'    output, including plotlyOutput) rather than raw window width, since a plot's tick labels/title are only
+        #'    visible at all when its value box is full screen - that output's own container width is exactly how
+        #'    much room it actually has.
+        #'
+        #' @param output_id - character, the plot output's unnamespaced id, e.g. "steps_plot"
+        #'
+        #' @return numeric - see resolve_axis_font_size()
+        plot_axis_font_size <- function(output_id) {
+            resolve_axis_font_size(session$clientData[[paste0("output_", output_id, "_width")]])
+        }
+
         observeEvent(TRUE, {
             if (identical(time_frame, "custom")) {
                 internal$start_date <- (local_today() %m-% months(CUSTOM_DEFAULT_MONTHS_BACK))
@@ -374,7 +387,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(internal$start_date)
             
             build_steps_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
-                             steps_goal(), full_screen = isTRUE(input$steps_box_full_screen))
+                             steps_goal(), full_screen = isTRUE(input$steps_box_full_screen),
+                             axis_font_size = plot_axis_font_size("steps_plot"))
         })
         
         # ---- Exercise ----
@@ -418,7 +432,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(internal$start_date, internal$end_date)
 
             build_exercise_plot(df, internal$start_date, internal$end_date, current_period_end(), time_frame,
-                                     date_range_mode(), exercise_goal(), full_screen = isTRUE(input$exercise_box_full_screen))
+                                     date_range_mode(), exercise_goal(), full_screen = isTRUE(input$exercise_box_full_screen),
+                                     axis_font_size = plot_axis_font_size("exercise_plot"))
         })
 
         # ---- Activity ----
@@ -489,7 +504,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(NROW(df) > 0)
             
             build_resting_heart_rate_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
-                                          full_screen = isTRUE(input$resting_heart_rate_box_full_screen))
+                                          full_screen = isTRUE(input$resting_heart_rate_box_full_screen),
+                                          axis_font_size = plot_axis_font_size("resting_heart_rate_plot"))
         })
         
         # ---- Heart rate zones ----
@@ -534,7 +550,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
 
             build_heart_rate_zones_plot(df, hr_zone_definitions_data(), time_frame, date_range_mode(),
                                         internal$start_date, current_period_end(),
-                                        full_screen = isTRUE(input$heart_rate_zones_box_full_screen))
+                                        full_screen = isTRUE(input$heart_rate_zones_box_full_screen),
+                                        axis_font_size = plot_axis_font_size("heart_rate_zones_plot"))
         })
 
         # ---- Calories burned ----
@@ -581,7 +598,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(NROW(df) > 0)
 
             build_calories_burned_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
-                                      full_screen = isTRUE(input$calories_burned_box_full_screen))
+                                      full_screen = isTRUE(input$calories_burned_box_full_screen),
+                                      axis_font_size = plot_axis_font_size("calories_burned_plot"))
         })
         
         output$exercise_table <- renderReactable({

@@ -36,7 +36,17 @@ HEART_RATE_ZONE_ORDER <- c("MODERATE", "VIGOROUS", "PEAK")
 # Heart rate zones excluded from the "Heart Rate Zones" plot and summary.
 HEART_RATE_ZONES_TO_EXCLUDE <- c("LIGHT")
 
-PLOT_AXIS_FONT_SIZE <- 10
+# Axis tick label font size on narrow (mobile) viewports, and the breakpoint that separates "narrow" from "wide" -
+# reuses the same width Bootstrap's `md` breakpoint (and www/styles.css's one @media rule) already uses, so "mobile"
+# means the same thing everywhere in the app. Widths at or above the breakpoint use PLOT_AXIS_FONT_SIZE_DESKTOP
+# instead - see resolve_axis_font_size().
+PLOT_AXIS_FONT_SIZE         <- 10
+PLOT_AXIS_FONT_SIZE_DESKTOP <- 13
+PLOT_FONT_BREAKPOINT_PX     <- 768
+
+# The showcase title's font size is always this many points larger than that plot's resolved axis font size, at
+# either breakpoint - see showcase_chrome().
+PLOT_TITLE_FONT_DELTA <- 3
 
 # Margins for showcase plots. Full screen gets room for the modebar, title, and tick labels; small (non-full-screen)
 # view hides all of that, so its margin stays tight instead of leaving the reserved chrome space empty.
@@ -304,6 +314,22 @@ format_date_range <- function(start_date, end_date, time_frame, date_range_mode 
 }
 
 
+#' Resolve Axis Font Size From A Plot's Rendered Width
+#'    Widths below PLOT_FONT_BREAKPOINT_PX (including unknown/NULL/NA - e.g. before the browser's first size report
+#'    arrives) get the mobile default; at or above it, the larger desktop size.
+#'
+#' @param plot_width_px - numeric or NULL/NA, the plot output's current rendered width in pixels
+#'
+#' @return numeric - PLOT_AXIS_FONT_SIZE or PLOT_AXIS_FONT_SIZE_DESKTOP
+resolve_axis_font_size <- function(plot_width_px) {
+    if (is.null(plot_width_px) || is.na(plot_width_px) || (plot_width_px < PLOT_FONT_BREAKPOINT_PX)) {
+        PLOT_AXIS_FONT_SIZE
+    } else {
+        PLOT_AXIS_FONT_SIZE_DESKTOP
+    }
+}
+
+
 #' Build Showcase Plot Chrome Layout Extras
 #'    Title, margin, dragmode, and hovermode shared by all showcase build_*_plot() functions. Full screen gets a real
 #'    title, generous margins, and interactive zoom/hover; small view blanks all of that (paired with fixedrange on
@@ -311,15 +337,18 @@ format_date_range <- function(start_date, end_date, time_frame, date_range_mode 
 #'
 #'    The title is anchored to the plotting area (`yref = "paper"`) rather than plotly's default container-relative
 #'    position, which sits in the same top strip as the modebar and gets hidden behind it - anchoring to "paper"
-#'    instead places the title inside the reserved top margin, below the modebar.
+#'    instead places the title inside the reserved top margin, below the modebar. Its font size is always
+#'    axis_font_size + PLOT_TITLE_FONT_DELTA, so the title reads a bit larger than the axes at any screen size.
 #'
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param plot_title - character, the plot's title text
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return list with `title`, `margin`, `dragmode`, and `hovermode` layout components
-showcase_chrome <- function(full_screen, plot_title) {
+showcase_chrome <- function(full_screen, plot_title, axis_font_size) {
     list(
-        title     = list(text = if (full_screen) plot_title else "", font = list(size = PLOT_AXIS_FONT_SIZE),
+        title     = list(text = if (full_screen) plot_title else "",
+                         font = list(size = axis_font_size + PLOT_TITLE_FONT_DELTA),
                          yref = "paper", y = 1, yanchor = "bottom", pad = list(b = 10)),
         margin    = if (full_screen) SHOWCASE_MARGIN_FULL_SCREEN else SHOWCASE_MARGIN_SMALL,
         dragmode  = if (full_screen) "zoom" else FALSE,
@@ -335,14 +364,15 @@ showcase_chrome <- function(full_screen, plot_title) {
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return list - a plotly xaxis spec
-build_daily_x_axis <- function(period_start, period_end, full_screen) {
+build_daily_x_axis <- function(period_start, period_end, full_screen, axis_font_size) {
     list(title          = "",
         range          = c(format(as.POSIXct(period_start, tz = "UTC") - hours(12), "%Y-%m-%d %H:%M:%S"),
                            format(as.POSIXct(period_end,   tz = "UTC") + hours(12), "%Y-%m-%d %H:%M:%S")),
         showticklabels = full_screen,
-        tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+        tickfont       = list(size = axis_font_size),
         fixedrange     = !full_screen)
 }
 
@@ -356,16 +386,17 @@ build_daily_x_axis <- function(period_start, period_end, full_screen) {
 #' @param full_months_grid - tibble with column `month`, as returned by calc_year_view_months()
 #' @param date_range_mode - one of "calendar", "lookback"
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return list - a plotly xaxis spec
-build_year_month_x_axis <- function(full_months_grid, date_range_mode, full_screen) {
+build_year_month_x_axis <- function(full_months_grid, date_range_mode, full_screen, axis_font_size) {
     list(title          = "",
         tickmode       = "array",
         tickvals       = seq_along(full_months_grid$month),
         ticktext       = format_year_view_month_labels(full_months_grid$month, date_range_mode),
         range          = c(0.5, length(full_months_grid$month) + 0.5),
         showticklabels = full_screen,
-        tickfont       = list(size = PLOT_AXIS_FONT_SIZE),
+        tickfont       = list(size = axis_font_size),
         fixedrange     = !full_screen)
 }
 
@@ -374,10 +405,11 @@ build_year_month_x_axis <- function(full_months_grid, date_range_mode, full_scre
 #'    Shared by every showcase plot, year view and non-year view alike.
 #'
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return list - a plotly yaxis spec
-showcase_yaxis <- function(full_screen) {
-    list(title = "", showticklabels = full_screen, tickfont = list(size = PLOT_AXIS_FONT_SIZE),
+showcase_yaxis <- function(full_screen, axis_font_size) {
+    list(title = "", showticklabels = full_screen, tickfont = list(size = axis_font_size),
         fixedrange = !full_screen)
 }
 
@@ -443,9 +475,11 @@ humanize_label <- function(label) {
 #' @param period_end - Date, the full period's uncapped end
 #' @param steps_goal - numeric or NULL, daily steps goal for the reference line
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_steps_plot <- function(df, time_frame, date_range_mode, period_start, period_end, steps_goal, full_screen = FALSE) {
+build_steps_plot <- function(df, time_frame, date_range_mode, period_start, period_end, steps_goal, full_screen = FALSE,
+                             axis_font_size = PLOT_AXIS_FONT_SIZE) {
     if (identical(time_frame, "year")) {
         monthly_steps <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
@@ -461,7 +495,7 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Steps per Day"
         bar_width  <- NULL
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
     } else {
         plot_data <- df |>
             arrange(date)
@@ -469,10 +503,10 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
         x_vals     <- plot_data$date
         plot_title <- "Steps"
         bar_width  <- BAR_WIDTH_MS_DAY
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
     }
 
-    chrome <- showcase_chrome(full_screen, plot_title)
+    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
 
     goal_shapes <- if (!is.null(steps_goal) && !is.na(steps_goal)) {
         list(
@@ -501,7 +535,7 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
         layout(
             title     = chrome$title,
             xaxis     = x_axis,
-            yaxis     = showcase_yaxis(full_screen),
+            yaxis     = showcase_yaxis(full_screen, axis_font_size),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
             hovermode = chrome$hovermode,
@@ -520,9 +554,11 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, period_start, period_end,
+                                          full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
     if (identical(time_frame, "year")) {
         monthly_bpm <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
@@ -538,7 +574,7 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
         x_vals     <- match(plot_data$month, full_months_grid$month)
         y_vals     <- plot_data$resting_heart_rate_bpm
         plot_title <- "Avg Resting Heart Rate"
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
     } else {
         plot_data <- df |>
             arrange(date)
@@ -546,10 +582,10 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
         x_vals     <- plot_data$date
         y_vals     <- plot_data$resting_heart_rate_bpm
         plot_title <- "Resting Heart Rate"
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
     }
     
-    chrome <- showcase_chrome(full_screen, plot_title)
+    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
     
     plot_ly(
         x    = x_vals,
@@ -563,7 +599,7 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
         layout(
             title     = chrome$title,
             xaxis     = x_axis,
-            yaxis     = showcase_yaxis(full_screen),
+            yaxis     = showcase_yaxis(full_screen, axis_font_size),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
             hovermode = chrome$hovermode
@@ -584,9 +620,11 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mode, period_start, period_end,
+                                        full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
     df <- df |>
         filter(!(heart_rate_zone %in% HEART_RATE_ZONES_TO_EXCLUDE))
     
@@ -635,7 +673,7 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Heart Rate Zones per Day"
         bar_width  <- NULL
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
     } else {
         plot_data <- daily_minutes |>
             mutate(bpm_range  = ifelse((is.na(min_bpm) | is.na(max_bpm)), "", glue("<br>{min_bpm}-{max_bpm} bpm")),
@@ -645,10 +683,10 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         x_vals     <- plot_data$date
         plot_title <- "Heart Rate Zones"
         bar_width  <- BAR_WIDTH_MS_DAY
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
     }
 
-    chrome <- showcase_chrome(full_screen, plot_title)
+    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
 
     plot_data <- plot_data |>
         mutate(heart_rate_zone = factor(heart_rate_zone, levels = zone_order))
@@ -670,7 +708,7 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         layout(
             title      = chrome$title,
             xaxis      = x_axis,
-            yaxis      = showcase_yaxis(full_screen),
+            yaxis      = showcase_yaxis(full_screen, axis_font_size),
             margin     = chrome$margin,
             dragmode   = chrome$dragmode,
             hovermode  = chrome$hovermode,
@@ -692,9 +730,11 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE) {
+build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE,
+                                       axis_font_size = PLOT_AXIS_FONT_SIZE) {
     if (identical(time_frame, "year")) {
         monthly_calories <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
@@ -709,17 +749,17 @@ build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_s
         
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Calories Burned per Day"
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
     } else {
         plot_data <- df |>
             arrange(date)
 
         x_vals     <- plot_data$date
         plot_title <- "Calories Burned"
-        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen)
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
     }
 
-    chrome <- showcase_chrome(full_screen, plot_title)
+    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
 
     plot_ly(
         x    = x_vals,
@@ -733,7 +773,7 @@ build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_s
         layout(
             title     = chrome$title,
             xaxis     = x_axis,
-            yaxis     = showcase_yaxis(full_screen),
+            yaxis     = showcase_yaxis(full_screen, axis_font_size),
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
             hovermode = chrome$hovermode
@@ -920,9 +960,11 @@ build_activity_summary <- function(df, start_date, end_date, time_frame) {
 #' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
 #' @param exercise_goal - numeric or NULL, daily exercise minutes goal for the reference line
 #' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame, date_range_mode, exercise_goal, full_screen = FALSE) {
+build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame, date_range_mode, exercise_goal,
+                                full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
     daily_minutes <- df |>
         group_by(date, exercise_type) |>
         summarise(minutes = sum(active_duration_min, na.rm = TRUE), .groups = "drop")
@@ -957,7 +999,7 @@ build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Exercise Minutes per Day"
         bar_width  <- NULL
-        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen)
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
 
         total_data <- plot_data |>
             group_by(month) |>
@@ -976,7 +1018,7 @@ build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame
         x_vals     <- plot_data$date
         plot_title <- "Exercise Minutes"
         bar_width  <- BAR_WIDTH_MS_DAY
-        x_axis     <- build_daily_x_axis(start_date, period_end, full_screen)
+        x_axis     <- build_daily_x_axis(start_date, period_end, full_screen, axis_font_size)
 
         total_data <- plot_data |>
             group_by(date) |>
@@ -985,7 +1027,7 @@ build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame
         total_x <- total_data$date
     }
     
-    chrome    <- showcase_chrome(full_screen, plot_title)
+    chrome    <- showcase_chrome(full_screen, plot_title, axis_font_size)
     hovermode <- if (full_screen) "x unified" else FALSE
     
     type_labels  <- humanize_label(types_present)
@@ -1050,7 +1092,7 @@ build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame
         layout(
             title      = chrome$title,
             xaxis      = x_axis,
-            yaxis      = showcase_yaxis(full_screen),
+            yaxis      = showcase_yaxis(full_screen, axis_font_size),
             margin     = chrome$margin,
             dragmode   = chrome$dragmode,
             hovermode  = hovermode,
