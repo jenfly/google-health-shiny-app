@@ -63,7 +63,7 @@ ui <- add_cookie_handlers(
 # ---- Server ----
 server <- function(input, output, session) {
     token           <- reactiveVal(NULL)
-    date_range_mode <- reactiveVal("calendar")
+    date_range_mode <- reactiveVal("lookback")
     week_start_day  <- reactiveVal("Sunday")
     steps_goal      <- reactiveVal(NULL)
     exercise_goal   <- reactiveVal(NULL)
