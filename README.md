@@ -201,7 +201,7 @@ NGROK_PORT=8100
 # Offline Setup
 
 1. Create a folder to store the mock data files
-2. Populate it with these six files, matching the required columns exactly:
+2. Populate it with these seven files, matching the required columns exactly:
 
 | File | Required columns |
 |---|---|
@@ -211,13 +211,21 @@ NGROK_PORT=8100
 | `time_in_heart_rate_zones.csv` | `date`, `heart_rate_zone`, `minutes` |
 | `total_calories.csv` | `date`, `total_calories_kcal` |
 | `heart_rate_zone_definitions.csv` | `date`, `heart_rate_zone`, `min_bpm`, `max_bpm` |
+| `sleep_sessions.csv` | `date`, `start_time_utc`, `end_time_utc`, `sleep_stage`, `stage_minutes`, `minutes_asleep`, `minutes_awake`, `minutes_in_sleep_period`, `minutes_to_fall_asleep`, `minutes_after_wake_up`, `nap` |
 
 3. The easiest source for real data: run the app once in **online** mode (`deployed` or `dev-online`), log in, and use
    each item in the **Download** dropdown to export a CSV in the exact shape these mock readers expect, and drop it
    into the mock folder.
 
    Alternatively, run `mock/download_mock_data_app.R` - it logs in with Google, starts the ngrok tunnel itself, and
-   writes all six files straight into `mock/data/` under the right names, no manual export/rename needed.
+   writes all seven files straight into `mock/data/` under the right names, no manual export/rename needed:
+   ```r
+   shiny::runApp(here::here("mock", "download_mock_data_app.R"), port = 8100, launch.browser = TRUE)
+   ```
+   The `port = 8100` is required, not optional - it must match `NGROK_PORT` (defaults to 8100) so the ngrok tunnel
+   started by the app has something to forward to. Omitting it makes Shiny bind to a random port instead, and the
+   Google login redirect fails with an `ERR_NGROK_8012`/"connection refused" error once you get back from signing
+   in.
 4. Create a `.Renviron` file in the project root folder if you don't already have it:
 ```
 APP_CONFIG=dev-offline
