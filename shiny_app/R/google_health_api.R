@@ -13,6 +13,8 @@ if (!exists("%||%")) {
     `%||%` <- function(a, b) if (is.null(a)) b else a
 }
 
+GRAMS_PER_LB <- 453.592
+
 # ---- Transport helpers ----
 
 #' Fetch Daily Rollup Data Points From The Google Health API
@@ -534,6 +536,155 @@ get_daily_resting_heart_rate <- function(access_token, start_date, end_date, pag
     bind_rows(resting_hr_columns_template, parsed_rows) |>
         distinct(date, .keep_all = TRUE) |>
         arrange(date)
+}
+
+
+#' Get Weight Samples From The Google Health API Over A Date Range
+#'    `weight` is a Sample-based (Instant-kind) data type - it supports `list` but not `dailyRollUp`/`reconcile`, so
+#'    this pages through the `list` endpoint like `exercise`/`sleep` do. Its caps are different from those two,
+#'    though: the documented max page size for `weight` is 10000 (default 1440 if unspecified), not the hard
+#'    25-per-page cap that's specific to `exercise`/`sleep` - so this does not enforce that cap here. There's also no
+#'    documented max query range per request, unlike `total-calories`'s 14-day cap; `chunk_days` here is just a
+#'    reasonable default, not an API-enforced limit.
+#'
+#'    Filters on `weight.sample_time.physical_time` (an absolute UTC instant - `civilTime` in the response is
+#'    output-only, not a filter input). No Fitbit-specific quirk comparable to exercise's `civil_start_time` bug is
+#'    documented for this field, so chunk windows aren't padded here the way `get_exercise_data()`'s are - revisit
+#'    if Fitbit-sourced weight entries turn out to need it.
+#'
+#'    Missing days/weeks are left as genuinely absent rows, not coalesced to 0 or interpolated - weight is logged
+#'    sporadically (sometimes every 1-2 weeks or less), so most date ranges will have few or zero rows.
+#'
+#' @param access_token OAuth2 access token (character) with the googlehealth.health_metrics_and_measurements read scope.
+#' @param start_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param end_date Date or "YYYY-MM-DD" string, inclusive.
+#' @param page_size Integer. Data points per page. Default 1000 - see cap note above.
+#' @param chunk_days Integer. Days per query chunk. Default 365 - see cap note above.
+#'
+#' @return A tibble with columns `date` (Date), `sample_time_utc` (POSIXct), `weight_lbs` (numeric), and `notes`
+#'   (character, NA if absent), one row per weight sample in [start_date, end_date].
+#'
+#' @seealso
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#weight},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/list}
+get_weight_data <- function(access_token, start_date, end_date, page_size = 1000, chunk_days = 365) {
+    stopifnot(page_size <= 10000)   # documented API max for `weight`
+
+    start_date <- as_date(start_date)
+    end_date   <- as_date(end_date)
+
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_weight(start_date, end_date))
+    }
+
+    chunk_starts <- seq(start_date, end_date, by = chunk_days)
+    chunks <- lapply(chunk_starts, function(chunk_start) {
+        list(start = chunk_start, end = min(chunk_start + chunk_days - 1, end_date))
+    })
+
+    url <- "https://health.googleapis.com/v4/users/me/dataTypes/weight/dataPoints"
+
+    raw_points <- map(chunks, function(chunk) {
+        chunk_start_utc <- with_tz(
+            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            tzone = "UTC"
+        )
+        chunk_end_utc <- with_tz(
+            ymd_hms(paste(format(chunk$end + days(1), "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            tzone = "UTC"
+        )
+
+        filter_expr <- sprintf(
+            'weight.sample_time.physical_time >= "%s" AND weight.sample_time.physical_time < "%s"',
+            format(chunk_start_utc, "%Y-%m-%dT%H:%M:%SZ"),
+            format(chunk_end_utc,   "%Y-%m-%dT%H:%M:%SZ")
+        )
+
+        fetch_paginated_points(access_token, url, filter_expr, page_size)
+    }) |>
+        flatten()
+
+    parse_point <- function(point) {
+        weight_point <- point$weight
+        if (is.null(weight_point)) return(NULL)
+
+        sample_time_utc <- ymd_hms(weight_point$sampleTime$physicalTime, tz = "UTC")
+
+        tibble(
+            date            = as_date(with_tz(sample_time_utc, tzone = USER_TZ)),
+            sample_time_utc = sample_time_utc,
+            weight_lbs      = as.numeric(weight_point$weightGrams) / GRAMS_PER_LB,
+            notes           = weight_point$notes %||% NA_character_
+        )
+    }
+
+    # Zero-row template ensures consistent columns/types even with no results.
+    weight_columns_template <- tibble(
+        date            = as.Date(character()),
+        sample_time_utc = as.POSIXct(character(), tz = "UTC"),
+        weight_lbs      = numeric(),
+        notes           = character()
+    )
+
+    parsed_rows <- map(raw_points, parse_point) |>
+        compact()
+
+    bind_rows(weight_columns_template, parsed_rows) |>
+        distinct(sample_time_utc, .keep_all = TRUE) |>
+        filter((date >= start_date) & (date <= end_date)) |>
+        arrange(sample_time_utc)
+}
+
+
+#' Get Weight Samples From The Google Health API, Cached Across Repeated Calls
+#'    Wraps get_weight_data() with a simple contiguous-range cache. mod_metrics_display.R's four tab instances
+#'    (week/month/year/custom) each independently request their own padded lookback window for the "latest known
+#'    weight" value-box fallback (see WEIGHT_LOOKBACK_PAD_DAYS) - those windows overlap heavily, so without this,
+#'    visiting all four tabs re-fetches largely the same 2+ years of weight history four times. `weight_cache` is a
+#'    plain (non-reactive) environment shared by reference across all four instances for one session - created once
+#'    in app.R and passed into every metrics_display_server() call, not a reactive value.
+#'
+#'    The cache tracks a single contiguous [weight_cache$start, weight_cache$end] interval. A request fully inside
+#'    that interval is served entirely from the cached data with no API call. Otherwise only the missing portion -
+#'    from the request's own start_date/end_date out to the cache's current boundary - is fetched and merged in,
+#'    which also closes any gap correctly if the request doesn't overlap the existing interval at all (e.g. paging a
+#'    Year view many years further back than anything fetched so far in this session).
+#'
+#' @param weight_cache Environment with `data` (tibble or NULL), `start` (Date or NULL), `end` (Date or NULL).
+#' @param access_token OAuth2 access token (character), passed through to get_weight_data() on a cache miss.
+#' @param start_date Date, inclusive.
+#' @param end_date Date, inclusive.
+#'
+#' @return A tibble matching get_weight_data()'s output, trimmed to rows with `date` in [start_date, end_date].
+get_weight_data_cached <- function(weight_cache, access_token, start_date, end_date) {
+    if (is.null(weight_cache$data)) {
+        weight_cache$data  <- get_weight_data(access_token, start_date, end_date)
+        weight_cache$start <- start_date
+        weight_cache$end   <- end_date
+    } else {
+        if (start_date < weight_cache$start) {
+            older <- get_weight_data(access_token, start_date, weight_cache$start - days(1))
+            weight_cache$data <- bind_rows(older, weight_cache$data) |>
+                distinct(sample_time_utc, .keep_all = TRUE) |>
+                arrange(sample_time_utc)
+            weight_cache$start <- start_date
+        }
+
+        if (end_date > weight_cache$end) {
+            newer <- get_weight_data(access_token, weight_cache$end + days(1), end_date)
+            weight_cache$data <- bind_rows(weight_cache$data, newer) |>
+                distinct(sample_time_utc, .keep_all = TRUE) |>
+                arrange(sample_time_utc)
+            weight_cache$end <- end_date
+        }
+    }
+
+    weight_cache$data |>
+        filter((date >= start_date) & (date <= end_date))
 }
 
 

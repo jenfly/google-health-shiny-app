@@ -64,6 +64,8 @@ PLOT_COLOR_STEPS_GOAL         <- "#C17767"
 PLOT_COLOR_EXERCISE_GOAL      <- "#B08D57"
 PLOT_COLOR_RESTING_HEART_RATE <- "#B97375"
 PLOT_COLOR_CALORIES_BURNED    <- "#5E8C82"
+PLOT_COLOR_WEIGHT             <- "#7C9473"
+PLOT_COLOR_WEIGHT_GOAL        <- "#8E6C88"
 
 # Maps HEART_RATE_ZONE_ORDER values to colors, light to dark by intensity. Zones absent from this map fall back to
 # plotly's default color cycling.
@@ -621,6 +623,90 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
             title     = chrome$title,
             xaxis     = x_axis,
             yaxis     = showcase_yaxis(full_screen, axis_font_size),
+            margin    = chrome$margin,
+            dragmode  = chrome$dragmode,
+            hovermode = chrome$hovermode
+        )
+}
+
+
+#' Build Weight Line Plot
+#'    Weight is logged sporadically (sometimes every 1-2 weeks or less), so like build_resting_heart_rate_plot(),
+#'    this never zero-fills or interpolates missing days - only rows actually present in `df` are plotted, against
+#'    a pinned full-period x-axis so isolated points still land in the right place across gaps. Draws an optional
+#'    horizontal reference line at weight_goal lbs, omitted if weight_goal is NULL or NA.
+#'
+#' @param df - tibble with columns `date` and `weight_lbs`, already trimmed to the selected period
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param weight_goal - numeric or NULL, target weight (lbs) for the reference line
+#' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
+#'
+#' @return plotly object
+build_weight_plot <- function(df, time_frame, date_range_mode, period_start, period_end, weight_goal,
+                              full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
+    if (identical(time_frame, "year")) {
+        monthly_weight <- df |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month) |>
+            summarise(weight_lbs = mean(weight_lbs, na.rm = TRUE), .groups = "drop")
+
+        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+
+        plot_data <- full_months_grid |>
+            left_join(monthly_weight, by = "month") |>
+            arrange(month)
+
+        x_vals     <- match(plot_data$month, full_months_grid$month)
+        y_vals     <- plot_data$weight_lbs
+        plot_title <- "Avg Weight"
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else {
+        plot_data <- df |>
+            arrange(date)
+
+        x_vals     <- plot_data$date
+        y_vals     <- plot_data$weight_lbs
+        plot_title <- "Weight"
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
+    }
+
+    chrome <- showcase_chrome(full_screen, plot_title, axis_font_size)
+
+    goal_shapes <- if (!is.null(weight_goal) && !is.na(weight_goal)) {
+        list(
+            list(
+                type = "line",
+                xref = "paper",
+                x0   = 0,
+                x1   = 1,
+                yref = "y",
+                y0   = weight_goal,
+                y1   = weight_goal,
+                line = list(color = PLOT_COLOR_WEIGHT_GOAL, width = 1)
+            )
+        )
+    } else {
+        list()
+    }
+
+    plot_ly(
+        x    = x_vals,
+        y    = y_vals,
+        type = "scatter",
+        mode = "lines+markers",
+        name = "Weight",
+        line   = list(color = PLOT_COLOR_WEIGHT),
+        marker = list(color = PLOT_COLOR_WEIGHT, size = 5)
+    ) |>
+        layout(
+            title     = chrome$title,
+            xaxis     = x_axis,
+            yaxis     = showcase_yaxis(full_screen, axis_font_size),
+            shapes    = goal_shapes,
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
             hovermode = chrome$hovermode

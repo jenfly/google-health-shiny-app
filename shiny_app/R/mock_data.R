@@ -205,6 +205,33 @@ read_mock_resting_heart_rate <- function(start_date, end_date) {
 }
 
 
+#' Read Mock Weight Data For Offline Mode
+#'
+#' @param start_date Date, inclusive.
+#' @param end_date Date, inclusive.
+#'
+#' @return A tibble matching get_weight_data()'s output, trimmed to rows with `date` in [start_date, end_date].
+read_mock_weight <- function(start_date, end_date) {
+    mock_data <- read_mock_csv(
+        "weight.csv", "weight",
+        required_cols = c("date", "sample_time_utc", "weight_lbs", "notes"),
+        coerce_fn     = function(df) {
+            df |>
+                mutate(
+                    date            = as_date(date),
+                    sample_time_utc = ymd_hms(sample_time_utc, tz = "UTC"),
+                    weight_lbs      = as.numeric(weight_lbs),
+                    notes           = as.character(notes)
+                )
+        }
+    )
+
+    mock_data |>
+        filter((date >= start_date) & (date <= end_date)) |>
+        arrange(sample_time_utc)
+}
+
+
 #' Read Mock Daily Time In Heart Rate Zones Data For Offline Mode
 #'
 #' @param start_date Date, inclusive.

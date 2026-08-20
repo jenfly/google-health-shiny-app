@@ -17,40 +17,18 @@ METRICS_TIME_FRAMES <- c("week", "month", "year", "custom")
 # Default lookback window for the "custom" time frame's date range picker.
 CUSTOM_DEFAULT_MONTHS_BACK <- 3
 
+# How far before the selected period's start the weight fetch stage reaches back, so the value box can fall back to
+# the most recently logged weight when the period itself has no reading - weight is logged sporadically (sometimes
+# every 1-2 weeks or less), so most periods will have few or zero rows on their own.
+WEIGHT_LOOKBACK_PAD_DAYS <- 730
+
 NAV_BUTTON_STYLE <- "padding: 2px 8px; margin-left: 6px;"
 
-# Order metrics are fetched in - see "Progressive loading" section below. Each entry pairs the internal$*_result
-# field it fills with the fetch to run for it; the progressive-loading observer and reset_load_stage() both iterate
-# this list by name rather than hardcoding a stage-by-stage dispatch, so adding a metric is one new entry here.
-# exercise, activity, and exercise_table all key off exercise_data() so they render together with the exercise
-# stage.
-LOAD_STAGES <- list(
-    list(field = "steps_result", fetch = function(access_token, start_date, end_date) {
-        list(data = get_daily_steps(access_token = access_token, start_date = start_date, end_date = end_date))
-    }),
-    list(field = "exercise_result", fetch = function(access_token, start_date, end_date) {
-        list(data = get_exercise_data(access_token = access_token, start_date = start_date, end_date = end_date))
-    }),
-    list(field = "resting_hr_result", fetch = function(access_token, start_date, end_date) {
-        list(data = get_daily_resting_heart_rate(access_token = access_token, start_date = start_date,
-                                                  end_date = end_date))
-    }),
-    # Zone minutes and zone bpm definitions render together in one box, so they share a stage/fetch rather than
-    # forcing an extra round trip.
-    list(field = "heart_rate_zones_result", fetch = function(access_token, start_date, end_date) {
-        list(data      = get_daily_time_in_heart_rate_zones(access_token = access_token, start_date = start_date,
-                                                             end_date = end_date),
-             zone_defs = get_daily_heart_rate_zone_definitions(access_token = access_token, start_date = start_date,
-                                                                end_date = end_date))
-    }),
-    list(field = "calories_burned_result", fetch = function(access_token, start_date, end_date) {
-        list(data = get_daily_total_calories(access_token = access_token, start_date = start_date,
-                                             end_date = end_date))
-    }),
-    list(field = "sleep_result", fetch = function(access_token, start_date, end_date) {
-        list(data = get_sleep_data(access_token = access_token, start_date = start_date, end_date = end_date))
-    })
-)
+# Order metrics are fetched in - see "Progressive loading" section below. Built fresh inside moduleServer() (as
+# `load_stages`, not a top-level constant) rather than here, since the weight stage's closure needs to capture this
+# instance's `weight_cache` parameter - every other stage's fetch only touches global fetch functions, but keeping
+# the whole list in one place (rather than special-casing just weight) keeps "adding a metric is one new entry"
+# true for all of them uniformly.
 
 
 #' Metrics Display Module - UI
@@ -94,7 +72,8 @@ metrics_display_ui <- function(id, time_frame) {
             uiOutput(ns("resting_heart_rate")),
             uiOutput(ns("heart_rate_zones")),
             uiOutput(ns("calories_burned")),
-            uiOutput(ns("sleep"))
+            uiOutput(ns("sleep")),
+            uiOutput(ns("weight"))
         ),
         tags$h5("Exercise by Type", style = "margin-top: 1em;"),
         reactableOutput(ns("exercise_table"))
@@ -117,27 +96,76 @@ metrics_display_ui <- function(id, time_frame) {
 #'   "Sunday", "Monday"); only relevant when time_frame is "week" and date_range_mode is "calendar"
 #' @param steps_goal - reactive expression returning the app-wide daily steps goal (numeric or NULL)
 #' @param exercise_goal - reactive expression returning the app-wide daily exercise minutes goal (numeric or NULL)
+#' @param weight_goal - reactive expression returning the app-wide target weight in lbs (numeric or NULL)
+#' @param weight_cache - a plain (non-reactive) environment with `data`/`start`/`end` fields, shared by reference
+#'   across all four metrics_display_server() instances for one session - see get_weight_data_cached() in
+#'   google_health_api.R. Created once in app.R and passed identically to every instance so the four tabs' largely-
+#'   overlapping padded lookback windows (see WEIGHT_LOOKBACK_PAD_DAYS) share one cache instead of each independently
+#'   re-fetching years of mostly-the-same weight history.
 #'
 #' @return NULL
 metrics_display_server <- function(id, time_frame, access_token, active_tab, date_range_mode, week_start_day,
-                                    steps_goal, exercise_goal) {
+                                    steps_goal, exercise_goal, weight_goal, weight_cache) {
     stopifnot(time_frame %in% METRICS_TIME_FRAMES)
-    
+
     moduleServer(id, function(input, output, session) {
-        
+
         # ---- State variables ----
         # The *_result fields hold each stage's fetched list(ok, data, ...) once it's run - see "Progressive loading"
         # below.
         internal <- reactiveValues(
             end_date                = local_today(),
             start_date              = NULL,
-            load_stage              = 1,  # index into LOAD_STAGES
+            load_stage              = 1,  # index into load_stages
             steps_result            = NULL,
             exercise_result         = NULL,
             resting_hr_result       = NULL,
             heart_rate_zones_result = NULL,
             calories_burned_result  = NULL,
-            sleep_result            = NULL
+            sleep_result            = NULL,
+            weight_result           = NULL
+        )
+
+        # See the top-of-file note on why this is built here rather than as a top-level constant: the weight stage's
+        # closure needs to capture this instance's `weight_cache` parameter. Order controls fetch order - see
+        # "Progressive loading" below. Each entry pairs the internal$*_result field it fills with the fetch to run
+        # for it; the progressive-loading observer and reset_load_stage() both iterate this list by name rather than
+        # hardcoding a stage-by-stage dispatch, so adding a metric is one new entry here. exercise, activity, and
+        # exercise_table all key off exercise_data() so they render together with the exercise stage.
+        load_stages <- list(
+            list(field = "steps_result", fetch = function(access_token, start_date, end_date) {
+                list(data = get_daily_steps(access_token = access_token, start_date = start_date, end_date = end_date))
+            }),
+            list(field = "exercise_result", fetch = function(access_token, start_date, end_date) {
+                list(data = get_exercise_data(access_token = access_token, start_date = start_date, end_date = end_date))
+            }),
+            list(field = "resting_hr_result", fetch = function(access_token, start_date, end_date) {
+                list(data = get_daily_resting_heart_rate(access_token = access_token, start_date = start_date,
+                                                          end_date = end_date))
+            }),
+            # Zone minutes and zone bpm definitions render together in one box, so they share a stage/fetch rather
+            # than forcing an extra round trip.
+            list(field = "heart_rate_zones_result", fetch = function(access_token, start_date, end_date) {
+                list(data      = get_daily_time_in_heart_rate_zones(access_token = access_token, start_date = start_date,
+                                                                     end_date = end_date),
+                     zone_defs = get_daily_heart_rate_zone_definitions(access_token = access_token, start_date = start_date,
+                                                                        end_date = end_date))
+            }),
+            list(field = "calories_burned_result", fetch = function(access_token, start_date, end_date) {
+                list(data = get_daily_total_calories(access_token = access_token, start_date = start_date,
+                                                     end_date = end_date))
+            }),
+            list(field = "sleep_result", fetch = function(access_token, start_date, end_date) {
+                list(data = get_sleep_data(access_token = access_token, start_date = start_date, end_date = end_date))
+            }),
+            # Fetches a padded lookback window (not just the selected period) so the value box can fall back to the
+            # most recently logged weight when the period itself has no reading - see WEIGHT_LOOKBACK_PAD_DAYS.
+            # Routed through get_weight_data_cached() (shared `weight_cache`) rather than get_weight_data() directly,
+            # since all four tabs' padded windows overlap heavily - only the genuinely new portion gets fetched.
+            list(field = "weight_result", fetch = function(access_token, start_date, end_date) {
+                list(data = get_weight_data_cached(weight_cache, access_token,
+                                                   start_date - days(WEIGHT_LOOKBACK_PAD_DAYS), end_date))
+            })
         )
 
         #' Reset Progressive Load State
@@ -146,7 +174,7 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
         #' @return NULL
         reset_load_stage <- function() {
             internal$load_stage <- 1
-            for (stage_def in LOAD_STAGES) {
+            for (stage_def in load_stages) {
                 internal[[stage_def$field]] <- NULL
             }
 
@@ -268,7 +296,7 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(identical(active_tab(), time_frame))
 
             stage     <- internal$load_stage
-            stage_def <- LOAD_STAGES[[stage]]
+            stage_def <- load_stages[[stage]]
 
             req(is.null(internal[[stage_def$field]]))
 
@@ -280,7 +308,7 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 error = function(e) list(ok = FALSE, error = e)
             )
 
-            if (stage < length(LOAD_STAGES)) {
+            if (stage < length(load_stages)) {
                 later(function() {
                     internal$load_stage <- stage + 1
                 }, delay = 0)
@@ -343,6 +371,17 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
 
         sleep_data <- reactive({
             result <- internal$sleep_result
+            req(result)
+            if (!result$ok) {
+                stop(result$error)
+            }
+            result$data
+        })
+
+        # Padded-lookback result (WEIGHT_LOOKBACK_PAD_DAYS before the period start through the period end), not just
+        # the selected period - see the "Weight" output block below for how it's split into in-period vs. fallback.
+        weight_data <- reactive({
+            result <- internal$weight_result
             req(result)
             if (!result$ok) {
                 stop(result$error)
@@ -657,6 +696,73 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             build_sleep_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
                              full_screen = isTRUE(input$sleep_box_full_screen),
                              axis_font_size = plot_axis_font_size("sleep_plot"))
+        })
+
+        # ---- Weight ----
+        # weight_data() covers a padded lookback window, not just the selected period (see WEIGHT_LOOKBACK_PAD_DAYS)
+        # - if the period itself (period_df) has no reading, the box falls back to the most recent reading found in
+        # the padded window instead of a bare "no data" box, since most periods are expected to have zero rows given
+        # how sporadically weight is logged. The plot, unlike the box, only ever shows period_df - never the padding.
+        output$weight <- renderUI({
+            if (is.null(internal$weight_result)) {
+                return(build_loading_value_box(session$ns("weight_box"), "Weight"))
+            }
+
+            df <- weight_data()
+            req(internal$start_date, internal$end_date)
+
+            period_df <- df |>
+                filter(date >= internal$start_date, date <= internal$end_date)
+
+            if (NROW(period_df) == 0) {
+                if (NROW(df) == 0) {
+                    return(build_no_data_value_box(session$ns("weight_box"), "Weight"))
+                }
+
+                latest <- df |>
+                    arrange(desc(sample_time_utc)) |>
+                    slice(1)
+
+                return(value_box(
+                    id       = session$ns("weight_box"),
+                    title    = "Weight",
+                    value    = HTML(glue(
+                        '{round(latest$weight_lbs, 1)}<span class="valuebox-subtext"> lbs</span>'
+                    )),
+                    glue("No reading this period - latest {format(latest$date, '%b %d, %Y')}"),
+                    showcase = icon("weight-scale")
+                ))
+            }
+
+            avg_weight     <- round(mean(period_df$weight_lbs, na.rm = TRUE), 1)
+            latest_reading <- period_df |>
+                arrange(desc(sample_time_utc)) |>
+                slice(1)
+
+            value_box(
+                id              = session$ns("weight_box"),
+                title           = "Weight",
+                value           = HTML(glue(
+                    '{avg_weight}<span class="valuebox-subtext"> lbs avg</span>'
+                )),
+                glue("{latest_reading$weight_lbs} lbs latest"),
+                showcase        = plotlyOutput(session$ns("weight_plot"), height = "100%"),
+                showcase_layout = showcase_left_center(width                  = 0.5,
+                                                       width_full_screen      = "100%",
+                                                       max_height             = "150px",
+                                                       max_height_full_screen = 0.5),
+                full_screen     = TRUE
+            )
+        })
+
+        output$weight_plot <- renderPlotly({
+            df <- weight_data() |>
+                filter(date >= internal$start_date, date <= internal$end_date)
+            req(NROW(df) > 0)
+
+            build_weight_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
+                              weight_goal(), full_screen = isTRUE(input$weight_box_full_screen),
+                              axis_font_size = plot_axis_font_size("weight_plot"))
         })
 
         output$exercise_table <- renderReactable({

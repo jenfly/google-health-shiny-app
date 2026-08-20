@@ -19,7 +19,8 @@ MOCK_DOWNLOADS <- list(
     list(fetch_fn = get_daily_time_in_heart_rate_zones,    filename = "time_in_heart_rate_zones.csv",    label = "time in heart rate zones"),
     list(fetch_fn = get_daily_total_calories,              filename = "total_calories.csv",              label = "total calories"),
     list(fetch_fn = get_daily_heart_rate_zone_definitions, filename = "heart_rate_zone_definitions.csv", label = "heart rate zone definitions"),
-    list(fetch_fn = get_sleep_data,                        filename = "sleep_sessions.csv",              label = "sleep sessions")
+    list(fetch_fn = get_sleep_data,                        filename = "sleep_sessions.csv",              label = "sleep sessions"),
+    list(fetch_fn = get_weight_data,                       filename = "weight.csv",                      label = "weight")
 )
 
 

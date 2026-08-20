@@ -67,6 +67,15 @@ server <- function(input, output, session) {
     week_start_day  <- reactiveVal("Sunday")
     steps_goal      <- reactiveVal(NULL)
     exercise_goal   <- reactiveVal(NULL)
+    weight_goal     <- reactiveVal(NULL)
+
+    # Plain (non-reactive) environment, not a reactiveVal - shared by reference across all four
+    # metrics_display_server() instances below so their overlapping padded weight-lookback windows share one cache
+    # instead of each independently re-fetching years of mostly-the-same history. See get_weight_data_cached().
+    weight_cache <- new.env()
+    weight_cache$data  <- NULL
+    weight_cache$start <- NULL
+    weight_cache$end   <- NULL
     
     # Prefixed with the session token so concurrent sessions can be told apart in the shared shinyapps.io log stream.
     auth_log <- function(text) {
@@ -217,6 +226,13 @@ server <- function(input, output, session) {
         }
     }, once = TRUE)
 
+    observeEvent(get_cookie("weight_goal"), {
+        saved_goal <- suppressWarnings(as.numeric(get_cookie("weight_goal")))
+        if (length(saved_goal) > 0 && !is.na(saved_goal)) {
+            weight_goal(saved_goal)
+        }
+    }, once = TRUE)
+
     # Goal inputs allow a blank value (no goal, no reference line - see build_steps_plot()/build_exercise_plot()).
     # A cleared numericInput reaches the server as NA (not NULL), so ignoreNULL's default (which would otherwise only
     # skip the observer's own creation-time NULL, before the settings popover has rendered) still applies here
@@ -241,6 +257,16 @@ server <- function(input, output, session) {
         }
     })
 
+    observeEvent(input$weight_goal, {
+        if (is.na(input$weight_goal)) {
+            weight_goal(NULL)
+            remove_cookie("weight_goal")
+        } else {
+            weight_goal(input$weight_goal)
+            set_cookie("weight_goal", as.character(input$weight_goal), expiration = 365)
+        }
+    })
+
     metrics_display_server("week_metrics",
                            time_frame      = "week",
                            access_token    = access_token,
@@ -248,7 +274,9 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           weight_goal     = weight_goal,
+                           weight_cache    = weight_cache)
     metrics_display_server("month_metrics",
                            time_frame      = "month",
                            access_token    = access_token,
@@ -256,7 +284,9 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           weight_goal     = weight_goal,
+                           weight_cache    = weight_cache)
     metrics_display_server("year_metrics",
                            time_frame      = "year",
                            access_token    = access_token,
@@ -264,7 +294,9 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           weight_goal     = weight_goal,
+                           weight_cache    = weight_cache)
     metrics_display_server("custom_metrics",
                            time_frame      = "custom",
                            access_token    = access_token,
@@ -272,7 +304,9 @@ server <- function(input, output, session) {
                            date_range_mode = date_range_mode,
                            week_start_day  = week_start_day,
                            steps_goal      = steps_goal,
-                           exercise_goal   = exercise_goal)
+                           exercise_goal   = exercise_goal,
+                           weight_goal     = weight_goal,
+                           weight_cache    = weight_cache)
     
     output$header <- renderUI({
         show_settings <- identical(APP_CONFIG, "dev-offline") || !is.null(token())
@@ -317,6 +351,13 @@ server <- function(input, output, session) {
                              label = "Exercise Minutes per Day Goal",
                              value = exercise_goal(),
                              step  = 5,
+                             min   = 0
+                         ),
+                         numericInput(
+                             "weight_goal",
+                             label = "Weight Goal (lbs)",
+                             value = weight_goal(),
+                             step  = 1,
                              min   = 0
                          ),
                          if (!identical(APP_CONFIG, "dev-offline")) {
@@ -369,7 +410,8 @@ server <- function(input, output, session) {
                                     tags$li(downloadLink("download_heart_rate_zones",          "Heart Rate Zones",            class = "dropdown-item")),
                                     tags$li(downloadLink("download_calories_burned",           "Calories Burned",             class = "dropdown-item")),
                                     tags$li(downloadLink("download_heart_rate_zone_definitions", "Heart Rate Zone Definitions", class = "dropdown-item")),
-                                    tags$li(downloadLink("download_sleep",                     "Sleep",                       class = "dropdown-item"))
+                                    tags$li(downloadLink("download_sleep",                     "Sleep",                       class = "dropdown-item")),
+                                    tags$li(downloadLink("download_weight",                    "Weight",                      class = "dropdown-item"))
                             )
                         ),
                         tags$br(), tags$br(), tags$br()
@@ -434,6 +476,14 @@ server <- function(input, output, session) {
         fetch_fn     = get_sleep_data,
         filename     = "sleep_sessions.csv",
         label        = "sleep sessions",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+
+    output$download_weight <- make_download_handler(
+        fetch_fn     = get_weight_data,
+        filename     = "weight.csv",
+        label        = "weight data",
         access_token = live_access_token,
         date_range   = download_date_range
     )
