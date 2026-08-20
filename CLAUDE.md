@@ -41,7 +41,7 @@ There's a second, throwaway Shiny app at `mock/download_mock_data_app.R`, used o
 local = TRUE)`) — there's no package structure, so add new files to app.R's `source()` block at the top, in
 dependency order (later files assume earlier ones are loaded).
 
-**Config is global variables, not passed arguments.** `app.R` reads `APP_CONFIG`, `USER_TZ`, and the OAuth env vars
+**Config is global variables, not passed arguments.** `app.R` reads `APP_CONFIG`, `USER_TIMEZONE`, and the OAuth env vars
 into bare global variables at the top of the file. Files sourced afterward (`R/google_health_api.R`,
 `R/oauth.R`, `R/time_utils.R`) reference these as globals rather than receiving them as parameters — each file's
 top-of-file comment documents which globals it expects to already exist. Keep this pattern for new fetchers/helpers

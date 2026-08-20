@@ -72,7 +72,7 @@ Notable deviations from stock Roxygen:
 - One line beats a paragraph. If a comment needs more than that to make its point, that's usually a sign the logic
   itself should be pulled into a named helper instead of explained in place.
 - File-level header comment (right after the `library()` calls) states what globals or prior `source()`d files the
-  file depends on, e.g. `# Requires APP_CONFIG and USER_TZ to be defined in the global environment, and
+  file depends on, e.g. `# Requires APP_CONFIG and USER_TIMEZONE to be defined in the global environment, and
   R/mock_data.R to be sourced first for offline mode.`
 
 ## Layout and whitespace

@@ -1,6 +1,6 @@
 library(lubridate)
 
-# Requires USER_TZ (character, IANA timezone) to be defined in the global environment before local_today() is called.
+# Requires USER_TIMEZONE (character, IANA timezone) to be defined in the global environment before local_today() is called.
 
 #' Get Current Local Date
 #'    Canonical "today" for the app - use this instead of Sys.Date() or as.Date(Sys.time()), neither of which reliably
@@ -8,7 +8,7 @@ library(lubridate)
 #'
 #' @return Date
 local_today <- function() {
-    as.Date(format(Sys.time(), tz = USER_TZ, "%Y-%m-%d"))
+    as.Date(format(Sys.time(), tz = USER_TIMEZONE, "%Y-%m-%d"))
 }
 
 

@@ -5,7 +5,7 @@ library(tibble)
 library(lubridate)
 library(glue)
 
-# Requires APP_CONFIG and USER_TZ to be defined in the global environment, and R/mock_data.R to be sourced first for
+# Requires APP_CONFIG and USER_TIMEZONE to be defined in the global environment, and R/mock_data.R to be sourced first for
 # offline mode.
 
 # `%||%` isn't in base R pre-4.4; define a fallback if needed.
@@ -211,11 +211,11 @@ get_daily_steps <- function(access_token, start_date, end_date, chunk_days = 90)
 #'
 #'    The `exercise` filter only supports `civil_start_time`, and Fitbit-sourced sessions report a "0s" UTC offset there
 #'    regardless of actual timezone. The query window is padded a day on each side to compensate, and each session's
-#'    date is instead computed from its physical `startTime` converted to `USER_TZ`.
+#'    date is instead computed from its physical `startTime` converted to `USER_TIMEZONE`.
 #'
 #' @param access_token OAuth2 bearer token string with the `activity_and_fitness` scope.
-#' @param start_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
-#' @param end_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
+#' @param start_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TIMEZONE`.
+#' @param end_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TIMEZONE`.
 #' @param page_size Integer. Data points per page. Default 25, the API max.
 #' @param max_range_days Integer. Days per chunk. Default 90, the API max.
 #'
@@ -253,11 +253,11 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
     
     raw_points <- map(chunks, function(chunk) {
         chunk_start_utc <- with_tz(
-            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TIMEZONE),
             tzone = "UTC"
         )
         chunk_end_utc <- with_tz(
-            ymd_hms(paste(format(chunk$end, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            ymd_hms(paste(format(chunk$end, "%Y-%m-%d"), "00:00:00"), tz = USER_TIMEZONE),
             tzone = "UTC"
         )
         
@@ -283,7 +283,7 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
         if (is.null(exercise_point)) return(NULL)
 
         session_start_utc <- ymd_hms(exercise_point$interval$startTime, tz = "UTC")
-        session_date <- as_date(with_tz(session_start_utc, tzone = USER_TZ))
+        session_date <- as_date(with_tz(session_start_utc, tzone = USER_TIMEZONE))
 
         tibble(
             date                 = session_date,
@@ -339,8 +339,8 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
 #'    session-level aggregation (avg total sleep, efficiency) done downstream, not just from the stage breakdown.
 #'
 #' @param access_token OAuth2 bearer token string with the `sleep` scope.
-#' @param start_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
-#' @param end_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
+#' @param start_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TIMEZONE`.
+#' @param end_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TIMEZONE`.
 #' @param page_size Integer. Data points per page. Default 25, the API max.
 #' @param max_range_days Integer. Days per chunk. Default 90, the API max.
 #'
@@ -378,11 +378,11 @@ get_sleep_data <- function(access_token, start_date, end_date, page_size = 25, m
 
     raw_points <- map(chunks, function(chunk) {
         chunk_start_utc <- with_tz(
-            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TIMEZONE),
             tzone = "UTC"
         )
         chunk_end_utc <- with_tz(
-            ymd_hms(paste(format(chunk$end, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            ymd_hms(paste(format(chunk$end, "%Y-%m-%d"), "00:00:00"), tz = USER_TIMEZONE),
             tzone = "UTC"
         )
 
@@ -404,7 +404,7 @@ get_sleep_data <- function(access_token, start_date, end_date, page_size = 25, m
         session_start_utc <- ymd_hms(sleep_point$interval$startTime, tz = "UTC")
         session_end_utc   <- ymd_hms(sleep_point$interval$endTime, tz = "UTC")
         # Dated by wake-up time, not bedtime - see the date-attribution note in the Roxygen doc above.
-        session_date      <- as_date(with_tz(session_end_utc, tzone = USER_TZ))
+        session_date      <- as_date(with_tz(session_end_utc, tzone = USER_TIMEZONE))
 
         summary <- sleep_point$summary
         stages  <- summary$stagesSummary
@@ -583,11 +583,11 @@ get_weight_data <- function(access_token, start_date, end_date, page_size = 1000
 
     raw_points <- map(chunks, function(chunk) {
         chunk_start_utc <- with_tz(
-            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TIMEZONE),
             tzone = "UTC"
         )
         chunk_end_utc <- with_tz(
-            ymd_hms(paste(format(chunk$end + days(1), "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            ymd_hms(paste(format(chunk$end + days(1), "%Y-%m-%d"), "00:00:00"), tz = USER_TIMEZONE),
             tzone = "UTC"
         )
 
@@ -608,7 +608,7 @@ get_weight_data <- function(access_token, start_date, end_date, page_size = 1000
         sample_time_utc <- ymd_hms(weight_point$sampleTime$physicalTime, tz = "UTC")
 
         tibble(
-            date            = as_date(with_tz(sample_time_utc, tzone = USER_TZ)),
+            date            = as_date(with_tz(sample_time_utc, tzone = USER_TIMEZONE)),
             sample_time_utc = sample_time_utc,
             weight_lbs      = as.numeric(weight_point$weightGrams) / GRAMS_PER_LB,
             notes           = weight_point$notes %||% NA_character_

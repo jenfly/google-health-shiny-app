@@ -108,6 +108,7 @@ GOOGLE_HEALTH_CLIENT_SECRET=<client secret from step 4>
 GOOGLE_HEALTH_REDIRECT_URI=<same redirect URI registered in step 4, trailing slash>
 GOOGLE_HEALTH_SCOPE="https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly https://www.googleapis.com/auth/googlehealth.sleep.readonly"
 SESSION_ENCRYPTION_KEY=<key from step 5>
+USER_TIMEZONE=<your IANA timezone, e.g. America/Vancouver - defaults to America/Vancouver if unset>
 ```
 
 This file must be in the `shiny_app` folder at the same level as `app.R` to ensure it is bundled in deployment.
@@ -164,7 +165,7 @@ Create `.Renviron` file in the project root folder:
 ```
 APP_CONFIG=dev-online
 GOOGLE_HEALTH_REDIRECT_URI=https://your-dev-domain.ngrok-free.dev
-# other variables same as in shiny_app/.Renviron
+# other variables same as in shiny_app/.Renviron, including optional USER_TIMEZONE
 ```
 
 Restart R so the env vars reload.
@@ -231,4 +232,5 @@ NGROK_PORT=8100
 ```
 APP_CONFIG=dev-offline
 MOCK_LOCATION=<mock folder location from step 1> # either an absolute path or a path relative to shiny_app folder
+# USER_TIMEZONE=<your IANA timezone> # optional, defaults to America/Vancouver
 ```

@@ -26,7 +26,7 @@ GOOGLE_HEALTH_REDIRECT_URI  <- Sys.getenv("GOOGLE_HEALTH_REDIRECT_URI")
 GOOGLE_HEALTH_SCOPE         <- Sys.getenv("GOOGLE_HEALTH_SCOPE")
 GOOGLE_HEALTH_AUTH_URL      <- "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_HEALTH_TOKEN_URL     <- "https://oauth2.googleapis.com/token"
-USER_TZ                     <- "America/Vancouver"
+USER_TIMEZONE               <- Sys.getenv("USER_TIMEZONE", unset = "America/Vancouver")
 
 APP_CONFIG      <- "dev-online"
 MOCK_OUTPUT_DIR <- here("mock", "data")
