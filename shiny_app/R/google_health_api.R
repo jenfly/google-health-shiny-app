@@ -313,6 +313,140 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
 }
 
 
+#' Get Sleep Sessions From The Google Health API
+#'    Queries the `sleep` data type over a date range, chunking by the 90-day range cap and paginating by the
+#'    25-per-page cap - same caps `exercise` uses, per the `daily-heart-rate-zones` doc's note that the 25-per-page
+#'    cap applies only to `exercise` and `sleep`.
+#'
+#'    UNCONFIRMED: `sleep`'s `interval` field uses the same `SessionTimeInterval` type as `exercise`'s, so this
+#'    assumes the same `civil_start_time` caveat applies here too (see get_exercise_data()) - a day of padding on
+#'    each side, plus computing `date` from the physical `startTime` rather than trusting `civil_start_time`. Not
+#'    yet verified against live data - the `sleep` scope isn't granted yet (see TODO.md).
+#'
+#'    A session with no `stagesSummary` entries (e.g. `CLASSIC`-type sleep with no stage breakdown) still emits one
+#'    row, with `sleep_stage`/`stage_minutes` as NA - dropping it entirely would silently remove that night from any
+#'    session-level aggregation (avg total sleep, efficiency) done downstream, not just from the stage breakdown.
+#'
+#' @param access_token OAuth2 bearer token string with the `sleep` scope.
+#' @param start_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
+#' @param end_date Date or `"YYYY-MM-DD"` string, inclusive, local to `USER_TZ`.
+#' @param page_size Integer. Data points per page. Default 25, the API max.
+#' @param max_range_days Integer. Days per chunk. Default 90, the API max.
+#'
+#' @return A tibble with one row per sleep session x stage present: `date`, `start_time_utc`, `end_time_utc`,
+#'   `sleep_stage`, `stage_minutes`, `minutes_asleep`, `minutes_awake`, `minutes_in_sleep_period`,
+#'   `minutes_to_fall_asleep`, `minutes_after_wake_up`, `nap`. `sleep_stage`/`stage_minutes` are NA for a session
+#'   with no stage breakdown; the other columns are session-level values repeated across that session's stage rows.
+#'
+#' @seealso
+#' \url{https://developers.google.com/health/data-types},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#sleep},
+#' \url{https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/list}
+get_sleep_data <- function(access_token, start_date, end_date, page_size = 25, max_range_days = 90) {
+
+    stopifnot(page_size <= 25)          # hard API max for `sleep`
+    stopifnot(max_range_days <= 90)     # hard API max query range for `sleep`
+
+    start_date <- as_date(start_date)
+    end_date   <- as_date(end_date)
+
+    if (end_date < start_date) {
+        stop("end_date must be on or after start_date")
+    }
+
+    if (identical(APP_CONFIG, "dev-offline")) {
+        return(read_mock_sleep(start_date, end_date))
+    }
+
+    chunk_starts <- seq(start_date, end_date, by = max_range_days)
+    chunks <- lapply(chunk_starts, function(chunk_start) {
+        list(start = chunk_start, end = min(chunk_start + max_range_days - 1, end_date))
+    })
+
+    url <- "https://health.googleapis.com/v4/users/me/dataTypes/sleep/dataPoints"
+
+    raw_points <- map(chunks, function(chunk) {
+        chunk_start_utc <- with_tz(
+            ymd_hms(paste(format(chunk$start, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            tzone = "UTC"
+        )
+        chunk_end_utc <- with_tz(
+            ymd_hms(paste(format(chunk$end, "%Y-%m-%d"), "00:00:00"), tz = USER_TZ),
+            tzone = "UTC"
+        )
+
+        # Padded a day on each side per the civil_start_time caveat above.
+        filter_expr <- sprintf(
+            'sleep.interval.civil_start_time >= "%s" AND sleep.interval.civil_start_time < "%s"',
+            format(chunk_start_utc - days(1), "%Y-%m-%dT%H:%M:%S"),
+            format(chunk_end_utc + days(1),   "%Y-%m-%dT%H:%M:%S")
+        )
+
+        fetch_paginated_points(access_token, url, filter_expr, page_size)
+    }) |>
+        flatten()
+
+    parse_point <- function(point) {
+        sleep_point <- point$sleep
+        if (is.null(sleep_point)) return(NULL)
+
+        session_start_utc <- ymd_hms(sleep_point$interval$startTime, tz = "UTC")
+        session_end_utc   <- ymd_hms(sleep_point$interval$endTime, tz = "UTC")
+        session_date      <- as_date(with_tz(session_start_utc, tzone = USER_TZ))
+
+        summary <- sleep_point$summary
+        stages  <- summary$stagesSummary
+
+        build_row <- function(sleep_stage = NA_character_, stage_minutes = NA_real_) {
+            tibble(
+                date                    = session_date,
+                start_time_utc          = session_start_utc,
+                end_time_utc            = session_end_utc,
+                sleep_stage             = sleep_stage,
+                stage_minutes           = stage_minutes,
+                minutes_asleep          = as.numeric(summary$minutesAsleep %||% NA),
+                minutes_awake           = as.numeric(summary$minutesAwake %||% NA),
+                minutes_in_sleep_period = as.numeric(summary$minutesInSleepPeriod %||% NA),
+                minutes_to_fall_asleep  = as.numeric(summary$minutesToFallAsleep %||% NA),
+                minutes_after_wake_up   = as.numeric(summary$minutesAfterWakeUp %||% NA),
+                nap                     = isTRUE(sleep_point$metadata$nap)
+            )
+        }
+
+        if (is.null(stages) || length(stages) == 0) {
+            return(build_row())
+        }
+
+        map_dfr(stages, function(stage) build_row(stage$type, as.numeric(stage$minutes)))
+    }
+
+    # Zero-row template ensures consistent columns/types even with no results.
+    sleep_columns_template <- tibble(
+        date                    = as.Date(character()),
+        start_time_utc          = as.POSIXct(character(), tz = "UTC"),
+        end_time_utc            = as.POSIXct(character(), tz = "UTC"),
+        sleep_stage             = character(),
+        stage_minutes           = numeric(),
+        minutes_asleep          = numeric(),
+        minutes_awake           = numeric(),
+        minutes_in_sleep_period = numeric(),
+        minutes_to_fall_asleep  = numeric(),
+        minutes_after_wake_up   = numeric(),
+        nap                     = logical()
+    )
+
+    parsed_rows <- map(raw_points, parse_point) |>
+        compact()
+
+    bind_rows(sleep_columns_template, parsed_rows) |>
+        # Drop duplicates from overlapping chunk windows; NA sleep_stage groups with NA sleep_stage, so a stageless
+        # session dedupes correctly too.
+        distinct(start_time_utc, sleep_stage, .keep_all = TRUE) |>
+        filter((date >= start_date) & (date <= end_date)) |>
+        arrange(start_time_utc)
+}
+
+
 #' Get Daily Resting Heart Rate From The Google Health API Over A Date Range
 #'    `daily-resting-heart-rate` is a Daily-kind data type - it only supports `list`/`reconcile`, not `dailyRollUp`, so
 #'    this pages through the `list` endpoint instead. Missing days are left as NA, not coalesced to 0 - no reading is

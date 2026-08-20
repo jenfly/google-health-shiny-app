@@ -46,6 +46,9 @@ LOAD_STAGES <- list(
     list(field = "calories_burned_result", fetch = function(access_token, start_date, end_date) {
         list(data = get_daily_total_calories(access_token = access_token, start_date = start_date,
                                              end_date = end_date))
+    }),
+    list(field = "sleep_result", fetch = function(access_token, start_date, end_date) {
+        list(data = get_sleep_data(access_token = access_token, start_date = start_date, end_date = end_date))
     })
 )
 
@@ -90,7 +93,8 @@ metrics_display_ui <- function(id, time_frame) {
             uiOutput(ns("activity")),
             uiOutput(ns("resting_heart_rate")),
             uiOutput(ns("heart_rate_zones")),
-            uiOutput(ns("calories_burned"))
+            uiOutput(ns("calories_burned")),
+            uiOutput(ns("sleep"))
         ),
         tags$h5("Exercise by Type", style = "margin-top: 1em;"),
         reactableOutput(ns("exercise_table"))
@@ -132,7 +136,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             exercise_result         = NULL,
             resting_hr_result       = NULL,
             heart_rate_zones_result = NULL,
-            calories_burned_result  = NULL
+            calories_burned_result  = NULL,
+            sleep_result            = NULL
         )
 
         #' Reset Progressive Load State
@@ -335,7 +340,16 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             }
             result$data
         })
-        
+
+        sleep_data <- reactive({
+            result <- internal$sleep_result
+            req(result)
+            if (!result$ok) {
+                stop(result$error)
+            }
+            result$data
+        })
+
         # ---- Period end helper ----
         # Shared by every showcase plot output - the full (uncapped) period end for week/month/year in calendar mode,
         # or the selected end date itself for "custom" and lookback mode (both of which already end at their actual
@@ -601,7 +615,50 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                                       full_screen = isTRUE(input$calories_burned_box_full_screen),
                                       axis_font_size = plot_axis_font_size("calories_burned_plot"))
         })
-        
+
+        # ---- Sleep ----
+        output$sleep <- renderUI({
+            if (is.null(internal$sleep_result)) {
+                return(build_loading_value_box(session$ns("sleep_box"), "Sleep"))
+            }
+
+            df <- sleep_data()
+            req(internal$start_date, internal$end_date)
+
+            if (NROW(df) == 0) {
+                return(build_no_data_value_box(session$ns("sleep_box"), "Sleep"))
+            }
+
+            summary <- build_sleep_summary(df)
+
+            value_box(
+                id              = session$ns("sleep_box"),
+                title           = "Sleep",
+                value           = HTML(glue(
+                    '{summary$avg_total_sleep}<span class="valuebox-subtext"> avg sleep/night</span>'
+                )),
+                if (length(summary$body_lines) > 0) {
+                    HTML(paste(summary$body_lines, collapse = "<br>"))
+                },
+                showcase        = plotlyOutput(session$ns("sleep_plot"), height = "100%"),
+                showcase_layout = showcase_left_center(width                  = 0.5,
+                                                       width_full_screen      = "100%",
+                                                       max_height             = "150px",
+                                                       max_height_full_screen = 0.5),
+                full_screen     = TRUE
+            )
+        })
+
+        output$sleep_plot <- renderPlotly({
+            df <- sleep_data()
+            req(df)
+            req(NROW(df) > 0)
+
+            build_sleep_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
+                             full_screen = isTRUE(input$sleep_box_full_screen),
+                             axis_font_size = plot_axis_font_size("sleep_plot"))
+        })
+
         output$exercise_table <- renderReactable({
             df <- exercise_data()
             req(df)

@@ -89,6 +89,25 @@ EXERCISE_TYPE_COLORS <- c(
     "#C97B94"
 )
 
+# Optional display order for the "Sleep" value box's showcase plot stages, covering both sleep vocabularies Google
+# Health reports: "classic" sleep (AWAKE, RESTLESS, ASLEEP) or "stages" sleep (AWAKE, LIGHT, REM, DEEP) - a given
+# session only ever reports one vocabulary, so the two never actually compete for stack order. Stages not listed
+# fall back to being sorted alphabetically after the listed ones. Set to NULL to sort all stages alphabetically.
+SLEEP_STAGE_ORDER <- c("AWAKE", "RESTLESS", "LIGHT", "REM", "DEEP", "ASLEEP")
+
+# Maps SLEEP_STAGE_ORDER values to colors, light to dark roughly following sleep depth. Deliberately distinct hues
+# from HEART_RATE_ZONE_COLORS (rather than reusing that palette) so "deep sleep" and "peak heart rate" don't read as
+# visually related when the two boxes sit side by side. Stages absent from this map fall back to plotly's default
+# color cycling.
+SLEEP_STAGE_COLORS <- c(
+    AWAKE    = "#D9B36A",
+    RESTLESS = "#B98A8A",
+    LIGHT    = "#7C93B8",
+    REM      = "#8570A8",
+    DEEP     = "#3F4E7A",
+    ASLEEP   = "#6B84A6"
+)
+
 
 #' Resolve Week Start Day To lubridate's Integer Convention
 #'    Case-insensitive match against full or abbreviated day names (e.g. "Sunday", "Sun"). Falls back to Sunday with a
@@ -402,15 +421,17 @@ build_year_month_x_axis <- function(full_months_grid, date_range_mode, full_scre
 
 
 #' Build Showcase Plot Y Axis
-#'    Shared by every showcase plot, year view and non-year view alike.
+#'    Shared by every showcase plot, year view and non-year view alike. `y_axis_title` is blank by default, matching
+#'    every plot except sleep's - only shown full screen, alongside the tick labels.
 #'
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
+#' @param y_axis_title - character, optional axis title, default ""
 #'
 #' @return list - a plotly yaxis spec
-showcase_yaxis <- function(full_screen, axis_font_size) {
-    list(title = "", showticklabels = full_screen, tickfont = list(size = axis_font_size),
-        fixedrange = !full_screen)
+showcase_yaxis <- function(full_screen, axis_font_size, y_axis_title = "") {
+    list(title = if (full_screen) y_axis_title else "", showticklabels = full_screen,
+        tickfont = list(size = axis_font_size), fixedrange = !full_screen)
 }
 
 
@@ -781,6 +802,136 @@ build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_s
 }
 
 
+#' Build Sleep Stages Stacked Bar Plot
+#'    Daily hours per sleep stage, stacked, for "week"/"month"/"custom", or monthly averages per stage for "year".
+#'    AWAKE is excluded from the stack (this is a time-asleep breakdown, not a time-in-bed one). A night with no
+#'    recorded session is left as a gap rather than 0 - unlike heart rate zones (where 0 minutes in a zone is a real
+#'    reading), no session isn't "0 hours asleep," so unlike build_heart_rate_zones_plot() there's no
+#'    full-day-grid/coalesce(0) fill here - only dates that actually have a session appear, and year-view monthly
+#'    averages are taken only over the nights that have data that month. Rows with no stage breakdown (`sleep_stage`
+#'    is NA - e.g. "classic"-type sleep with no stages) are excluded here since there's nothing to stack, but still
+#'    count toward build_sleep_summary()'s total-sleep average.
+#'
+#'    Unified hover (full screen only, like build_exercise_plot()) shows every stage's hours at that x position plus
+#'    an invisible "Total" trace for total sleep (`minutes_asleep`, not the sum of displayed stages - those two only
+#'    coincide when no RESTLESS time is present, since RESTLESS is excluded from `minutes_asleep` but would still be
+#'    stacked here alongside LIGHT/REM/DEEP/ASLEEP).
+#'
+#' @param df - tibble with columns `date`, `start_time_utc`, `sleep_stage`, `stage_minutes`, `minutes_asleep`
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
+#' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
+#'
+#' @return plotly object
+build_sleep_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE,
+                             axis_font_size = PLOT_AXIS_FONT_SIZE) {
+    daily_hours <- df |>
+        filter(!is.na(sleep_stage) & (sleep_stage != "AWAKE")) |>
+        group_by(date, sleep_stage) |>
+        summarise(hours = sum(stage_minutes, na.rm = TRUE) / 60, .groups = "drop")
+
+    # One row per session - stage rows would otherwise repeat minutes_asleep and overcount the daily total.
+    daily_total <- df |>
+        distinct(start_time_utc, .keep_all = TRUE) |>
+        group_by(date) |>
+        summarise(total_hours = sum(minutes_asleep, na.rm = TRUE) / 60, .groups = "drop")
+
+    stages <- unique(daily_hours$sleep_stage)
+
+    stage_order <- if (is.null(SLEEP_STAGE_ORDER)) {
+        sort(stages)
+    } else {
+        c(SLEEP_STAGE_ORDER[SLEEP_STAGE_ORDER %in% stages], sort(stages[!(stages %in% SLEEP_STAGE_ORDER)]))
+    }
+    stages <- stage_order
+
+    if (identical(time_frame, "year")) {
+        plot_data <- daily_hours |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month, sleep_stage) |>
+            summarise(hours = mean(hours, na.rm = TRUE), .groups = "drop") |>
+            arrange(month)
+
+        total_data <- daily_total |>
+            mutate(month = floor_date(date, unit = "month")) |>
+            group_by(month) |>
+            summarise(total_hours = mean(total_hours, na.rm = TRUE), .groups = "drop") |>
+            arrange(month)
+
+        full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
+
+        x_vals     <- match(plot_data$month, full_months_grid$month)
+        total_x    <- match(total_data$month, full_months_grid$month)
+        plot_title <- "Avg Sleep Stages per Day"
+        bar_width  <- NULL
+        x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else {
+        plot_data  <- daily_hours |> arrange(date)
+        total_data <- daily_total |> arrange(date)
+
+        x_vals     <- plot_data$date
+        total_x    <- total_data$date
+        plot_title <- "Sleep Stages"
+        bar_width  <- BAR_WIDTH_MS_DAY
+        x_axis     <- build_daily_x_axis(period_start, period_end, full_screen, axis_font_size)
+    }
+
+    chrome    <- showcase_chrome(full_screen, plot_title, axis_font_size)
+    hovermode <- if (full_screen) "x unified" else FALSE
+
+    stage_labels <- humanize_label(stages)
+    plot_data$x_val <- x_vals
+
+    base_plot <- plot_ly() |>
+        add_trace(
+            data          = total_data,
+            x             = total_x,
+            y             = ~total_hours,
+            type          = "scatter",
+            mode          = "markers",
+            marker        = list(opacity = 0),
+            name          = "Total",
+            showlegend    = FALSE,
+            hovertemplate = "Total sleep: %{y:.1f} h<extra></extra>"
+        )
+
+    # One explicit add_trace() per stage, with its color set directly via marker$color - see build_exercise_plot()'s
+    # comment on why the color/colors aesthetic isn't used here.
+    stacked_plot <- reduce(seq_along(stages), function(acc, i) {
+        stage_label <- stage_labels[i]
+        stage_data  <- plot_data |> filter(sleep_stage == stages[i])
+
+        acc |>
+            add_trace(
+                data          = stage_data,
+                x             = ~x_val,
+                y             = ~hours,
+                type          = "bar",
+                name          = stage_label,
+                marker        = list(color = SLEEP_STAGE_COLORS[[stages[i]]]),
+                width         = bar_width,
+                hovertemplate = glue("{stage_label}: %{{y:.1f}} h<extra></extra>")
+            )
+    }, .init = base_plot)
+
+    stacked_plot |>
+        layout(
+            title      = chrome$title,
+            xaxis      = x_axis,
+            yaxis      = showcase_yaxis(full_screen, axis_font_size, y_axis_title = "Hours"),
+            margin     = chrome$margin,
+            dragmode   = chrome$dragmode,
+            hovermode  = hovermode,
+            barmode    = "stack",
+            showlegend = full_screen,
+            legend     = list(orientation = "h", xanchor = "center", x = 0.5, y = -0.15, yanchor = "top")
+        )
+}
+
+
 #' Build Time In Heart Rate Zones Summary Lines
 #'    One line per zone present in `df` (after excluding HEART_RATE_ZONES_TO_EXCLUDE), showing average time per day over the
 #'    range, ordered per HEART_RATE_ZONE_ORDER.
@@ -829,6 +980,56 @@ build_hr_zone_summary_lines <- function(df, start_date, end_date) {
     zone_label[1] <- glue('<span class="valuebox-subtext-lg">{zone_label[1]}</span>')
 
     as.character(glue("{duration_label} {zone_label}"))
+}
+
+
+#' Build Sleep Summary Values
+#'    Headline is average total sleep per night, counting only nights with a recorded session - a night with no
+#'    session isn't a 0-minute night, the same reasoning get_daily_total_calories() documents for not coalescing
+#'    missing days to 0. The "avg deep sleep" body line is omitted entirely (not shown as 0) if no DEEP-stage data
+#'    exists anywhere in range, since "classic"-type sleep (e.g. some Fitbit devices) has no stage breakdown at all -
+#'    matching build_hr_zone_summary_lines()'s "one line per thing actually present" pattern rather than assuming a
+#'    fixed line count. Sleep efficiency doesn't depend on stage granularity, so its line is always shown as long as
+#'    any session exists.
+#'
+#' @param df - tibble of sleep sessions with columns `date`, `start_time_utc`, `sleep_stage`, `stage_minutes`,
+#'   `minutes_asleep`, `minutes_in_sleep_period`
+#'
+#' @return list with `avg_total_sleep` (character, the headline figure) and `body_lines` (character vector, 1-2
+#'   lines)
+build_sleep_summary <- function(df) {
+    format_duration <- function(total_minutes) {
+        hours   <- total_minutes %/% 60
+        minutes <- round(total_minutes %% 60)
+        if (hours > 0) glue("{hours} h {minutes} m") else glue("{minutes} m")
+    }
+
+    # One row per session - stage rows would otherwise repeat minutes_asleep/minutes_in_sleep_period and overcount.
+    sessions <- df |>
+        distinct(start_time_utc, .keep_all = TRUE)
+
+    daily_asleep <- sessions |>
+        group_by(date) |>
+        summarise(total_minutes = sum(minutes_asleep, na.rm = TRUE), .groups = "drop")
+    avg_total_sleep <- as.character(format_duration(mean(daily_asleep$total_minutes, na.rm = TRUE)))
+
+    body_lines <- character(0)
+
+    daily_deep <- df |>
+        filter(sleep_stage == "DEEP") |>
+        group_by(date) |>
+        summarise(total_minutes = sum(stage_minutes, na.rm = TRUE), .groups = "drop")
+    if (NROW(daily_deep) > 0) {
+        avg_deep    <- format_duration(mean(daily_deep$total_minutes, na.rm = TRUE))
+        body_lines  <- c(body_lines, glue("{avg_deep} avg deep sleep"))
+    }
+
+    avg_efficiency <- mean(sessions$minutes_asleep / sessions$minutes_in_sleep_period, na.rm = TRUE)
+    if (!is.nan(avg_efficiency)) {
+        body_lines <- c(body_lines, glue("{round(avg_efficiency * 100)}% avg sleep efficiency"))
+    }
+
+    list(avg_total_sleep = avg_total_sleep, body_lines = as.character(body_lines))
 }
 
 

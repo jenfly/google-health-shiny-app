@@ -368,7 +368,8 @@ server <- function(input, output, session) {
                                     tags$li(downloadLink("download_resting_heart_rate",     "Resting Heart Rate",        class = "dropdown-item")),
                                     tags$li(downloadLink("download_heart_rate_zones",          "Heart Rate Zones",            class = "dropdown-item")),
                                     tags$li(downloadLink("download_calories_burned",           "Calories Burned",             class = "dropdown-item")),
-                                    tags$li(downloadLink("download_heart_rate_zone_definitions", "Heart Rate Zone Definitions", class = "dropdown-item"))
+                                    tags$li(downloadLink("download_heart_rate_zone_definitions", "Heart Rate Zone Definitions", class = "dropdown-item")),
+                                    tags$li(downloadLink("download_sleep",                     "Sleep",                       class = "dropdown-item"))
                             )
                         ),
                         tags$br(), tags$br(), tags$br()
@@ -428,7 +429,15 @@ server <- function(input, output, session) {
         access_token = live_access_token,
         date_range   = download_date_range
     )
-    
+
+    output$download_sleep <- make_download_handler(
+        fetch_fn     = get_sleep_data,
+        filename     = "sleep_sessions.csv",
+        label        = "sleep sessions",
+        access_token = live_access_token,
+        date_range   = download_date_range
+    )
+
     # A reload (rather than just clearing token()) ensures no stale OAuth redirect state lingers in the URL or
     # reactive graph.
     observeEvent(input$logout, {

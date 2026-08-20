@@ -126,6 +126,58 @@ read_mock_exercise <- function(start_date, end_date) {
 }
 
 
+#' Read Mock Sleep Session Data For Offline Mode
+#'
+#' @param start_date Date, inclusive.
+#' @param end_date Date, inclusive.
+#'
+#' @return A tibble matching get_sleep_data()'s output, trimmed to sessions with `date` in [start_date, end_date].
+read_mock_sleep <- function(start_date, end_date) {
+    mock_data <- read_mock_csv(
+        "sleep_sessions.csv", "sleep",
+        required_cols = c("date", "start_time_utc", "end_time_utc", "sleep_stage", "stage_minutes",
+                          "minutes_asleep", "minutes_awake", "minutes_in_sleep_period", "minutes_to_fall_asleep",
+                          "minutes_after_wake_up", "nap"),
+        coerce_fn     = function(df) {
+            df |>
+                mutate(
+                    date                    = as_date(date),
+                    # No offset in the CSV text - parse explicitly as UTC.
+                    start_time_utc          = ymd_hms(start_time_utc, tz = "UTC"),
+                    end_time_utc            = ymd_hms(end_time_utc, tz = "UTC"),
+                    sleep_stage             = as.character(sleep_stage),
+                    stage_minutes           = as.numeric(stage_minutes),
+                    minutes_asleep          = as.numeric(minutes_asleep),
+                    minutes_awake           = as.numeric(minutes_awake),
+                    minutes_in_sleep_period = as.numeric(minutes_in_sleep_period),
+                    minutes_to_fall_asleep  = as.numeric(minutes_to_fall_asleep),
+                    minutes_after_wake_up   = as.numeric(minutes_after_wake_up),
+                    nap                     = as.logical(nap)
+                )
+        }
+    )
+
+    # Zero-row template ensures consistent columns/types.
+    sleep_columns_template <- tibble(
+        date                    = as.Date(character()),
+        start_time_utc          = as.POSIXct(character(), tz = "UTC"),
+        end_time_utc            = as.POSIXct(character(), tz = "UTC"),
+        sleep_stage             = character(),
+        stage_minutes           = numeric(),
+        minutes_asleep          = numeric(),
+        minutes_awake           = numeric(),
+        minutes_in_sleep_period = numeric(),
+        minutes_to_fall_asleep  = numeric(),
+        minutes_after_wake_up   = numeric(),
+        nap                     = logical()
+    )
+
+    bind_rows(sleep_columns_template, mock_data) |>
+        filter((date >= start_date) & (date <= end_date)) |>
+        arrange(start_time_utc)
+}
+
+
 #' Read Mock Daily Resting Heart Rate Data For Offline Mode
 #'
 #' @param start_date Date, inclusive.
