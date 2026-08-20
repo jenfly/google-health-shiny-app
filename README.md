@@ -106,7 +106,7 @@ APP_CONFIG=deployed
 GOOGLE_HEALTH_CLIENT_ID=<client ID from step 4>
 GOOGLE_HEALTH_CLIENT_SECRET=<client secret from step 4>
 GOOGLE_HEALTH_REDIRECT_URI=<same redirect URI registered in step 4, trailing slash>
-GOOGLE_HEALTH_SCOPE="https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly"
+GOOGLE_HEALTH_SCOPE="https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly https://www.googleapis.com/auth/googlehealth.sleep.readonly"
 SESSION_ENCRYPTION_KEY=<key from step 5>
 ```
 
