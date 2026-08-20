@@ -390,14 +390,30 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
         # selected/rolling end date, never a projected future date).
         current_period_end <- reactive({
             req(internal$start_date, internal$end_date)
-            
+
             if (identical(time_frame, "custom") || identical(date_range_mode(), "lookback")) {
                 internal$end_date
             } else {
                 calc_full_period_end(internal$start_date, time_frame)
             }
         })
-        
+
+        # ---- Plot granularity helpers ----
+        # Shared by every showcase plot output - see resolve_plot_granularity(). month_grid_mode always resolves to
+        # "custom" for the "custom" time frame (never calendar-aligned to Jan 1, and date_range_mode is ignored for
+        # "custom" everywhere else too - see this module's docstring) rather than threading the app-wide
+        # date_range_mode() setting through for a time frame it doesn't apply to. "custom" is a distinct value from
+        # "lookback" here - see calc_year_view_months() - since custom's user-picked start date should keep a
+        # leading partial month rather than dropping it the way the Year tab's rolling lookback window does.
+        plot_granularity <- reactive({
+            req(internal$start_date)
+            resolve_plot_granularity(time_frame, internal$start_date, current_period_end())
+        })
+
+        month_grid_mode <- reactive({
+            if (identical(time_frame, "custom")) "custom" else date_range_mode()
+        })
+
         # ---- Steps ----
         # The box and its showcase plot are separate outputs so that toggling full screen (which only the plot output
         # reacts to) updates the plot's own div in place rather than replacing the card element bslib is tracking as
@@ -434,8 +450,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(df)
             req(internal$start_date)
             
-            build_steps_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
-                             steps_goal(), full_screen = isTRUE(input$steps_box_full_screen),
+            build_steps_plot(df, plot_granularity(), month_grid_mode(), internal$start_date, current_period_end(),
+                             week_start_day(), steps_goal(), full_screen = isTRUE(input$steps_box_full_screen),
                              axis_font_size = plot_axis_font_size("steps_plot"))
         })
         
@@ -479,8 +495,9 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(df)
             req(internal$start_date, internal$end_date)
 
-            build_exercise_plot(df, internal$start_date, internal$end_date, current_period_end(), time_frame,
-                                     date_range_mode(), exercise_goal(), full_screen = isTRUE(input$exercise_box_full_screen),
+            build_exercise_plot(df, internal$start_date, internal$end_date, current_period_end(), plot_granularity(),
+                                     month_grid_mode(), week_start_day(), exercise_goal(),
+                                     full_screen = isTRUE(input$exercise_box_full_screen),
                                      axis_font_size = plot_axis_font_size("exercise_plot"))
         })
 
@@ -551,7 +568,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(df)
             req(NROW(df) > 0)
             
-            build_resting_heart_rate_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
+            build_resting_heart_rate_plot(df, plot_granularity(), month_grid_mode(), internal$start_date,
+                                          current_period_end(), week_start_day(),
                                           full_screen = isTRUE(input$resting_heart_rate_box_full_screen),
                                           axis_font_size = plot_axis_font_size("resting_heart_rate_plot"))
         })
@@ -596,8 +614,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(df)
             req(NROW(df) > 0)
 
-            build_heart_rate_zones_plot(df, hr_zone_definitions_data(), time_frame, date_range_mode(),
-                                        internal$start_date, current_period_end(),
+            build_heart_rate_zones_plot(df, hr_zone_definitions_data(), plot_granularity(), month_grid_mode(),
+                                        internal$start_date, current_period_end(), week_start_day(),
                                         full_screen = isTRUE(input$heart_rate_zones_box_full_screen),
                                         axis_font_size = plot_axis_font_size("heart_rate_zones_plot"))
         })
@@ -645,7 +663,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(df)
             req(NROW(df) > 0)
 
-            build_calories_burned_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
+            build_calories_burned_plot(df, plot_granularity(), month_grid_mode(), internal$start_date,
+                                      current_period_end(), week_start_day(),
                                       full_screen = isTRUE(input$calories_burned_box_full_screen),
                                       axis_font_size = plot_axis_font_size("calories_burned_plot"))
         })
@@ -688,8 +707,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             req(df)
             req(NROW(df) > 0)
 
-            build_sleep_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
-                             full_screen = isTRUE(input$sleep_box_full_screen),
+            build_sleep_plot(df, plot_granularity(), month_grid_mode(), internal$start_date, current_period_end(),
+                             week_start_day(), full_screen = isTRUE(input$sleep_box_full_screen),
                              axis_font_size = plot_axis_font_size("sleep_plot"))
         })
 
@@ -755,8 +774,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 filter(date >= internal$start_date, date <= internal$end_date)
             req(NROW(df) > 0)
 
-            build_weight_plot(df, time_frame, date_range_mode(), internal$start_date, current_period_end(),
-                              weight_goal(), full_screen = isTRUE(input$weight_box_full_screen),
+            build_weight_plot(df, plot_granularity(), month_grid_mode(), internal$start_date, current_period_end(),
+                              week_start_day(), weight_goal(), full_screen = isTRUE(input$weight_box_full_screen),
                               axis_font_size = plot_axis_font_size("weight_plot"))
         })
 

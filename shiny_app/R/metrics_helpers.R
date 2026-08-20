@@ -18,6 +18,12 @@ DATE_RANGE_MODES <- c("calendar", "lookback")
 # Allowed values for the app-wide week_start_day setting (app.R) - see resolve_week_start_day().
 WEEK_START_DAYS <- c("Sunday", "Monday")
 
+# Custom tab plot granularity thresholds - see resolve_plot_granularity(). Ranges up to
+# CUSTOM_GRANULARITY_DAY_MAX_DAYS long show daily points; up to CUSTOM_GRANULARITY_WEEK_MAX_DAYS, weekly averages;
+# beyond that, monthly averages (the same aggregation the "year" time frame already uses).
+CUSTOM_GRANULARITY_DAY_MAX_DAYS  <- 35
+CUSTOM_GRANULARITY_WEEK_MAX_DAYS <- 180
+
 # Exercise type groupings for the "Activity" value box's summary lines, in display order. Reorder, add, or remove
 # entries here to change the box's lines. The showcase plot stacks by individual raw exercise_type instead - see
 # build_exercise_plot().
@@ -213,46 +219,76 @@ shift_period <- function(date, time_frame, direction) {
 }
 
 
-#' Calculate Year View Month Grid
-#'    The full calendar months shown in the "year" view's showcase plots. In "calendar" mode, always all 12 months of
-#'    the year starting at `period_start`, future months included as gaps. In "lookback" mode, `period_start` is a
-#'    trailing-year window's start and may fall mid-month - that leading partial month is discarded, so the grid
-#'    starts at the next full month and runs through `period_end`'s month, kept even when that trailing month is
-#'    itself partial.
+#' Resolve Custom Tab Plot Granularity
+#'    "week"/"month" time frames always plot daily points; "year" always aggregates to monthly averages (see
+#'    build_year_month_x_axis()). "custom" is the only time frame whose granularity depends on how wide the
+#'    selected range is, since it can span anywhere from a few days to several years - see
+#'    CUSTOM_GRANULARITY_DAY_MAX_DAYS/CUSTOM_GRANULARITY_WEEK_MAX_DAYS.
 #'
-#' @param period_start - Date, the period's start (first of month for "calendar", may be mid-month for "lookback")
-#' @param period_end - Date, the period's end (only used in "lookback" mode)
-#' @param date_range_mode - one of "calendar", "lookback"
+#' @param time_frame - one of "week", "month", "year", "custom"
+#' @param period_start - Date, the full period's start
+#' @param period_end - Date, the full period's uncapped end
 #'
-#' @return Date vector - first-of-month dates, ascending
-calc_year_view_months <- function(period_start, period_end, date_range_mode) {
-    if (identical(date_range_mode, "lookback")) {
-        first_full_month <- if (day(period_start) == 1) {
-            period_start
-        } else {
-            floor_date(period_start, unit = "month") %m+% months(1)
-        }
-        seq(first_full_month, floor_date(period_end, unit = "month"), by = "month")
+#' @return character - "day", "week", or "month"
+resolve_plot_granularity <- function(time_frame, period_start, period_end) {
+    if (identical(time_frame, "year")) return("month")
+    if (!identical(time_frame, "custom")) return("day")
+
+    days_in_range <- as.integer(period_end - period_start) + 1
+    if (days_in_range <= CUSTOM_GRANULARITY_DAY_MAX_DAYS) {
+        "day"
+    } else if (days_in_range <= CUSTOM_GRANULARITY_WEEK_MAX_DAYS) {
+        "week"
     } else {
-        seq(period_start, by = "month", length.out = 12)
+        "month"
     }
 }
 
 
+#' Calculate Year View Month Grid
+#'    The full calendar months shown in a "month"-granularity showcase plot. In "calendar" mode, always all 12 months
+#'    of the year starting at `period_start`, future months included as gaps. In "lookback" mode (the Year tab's
+#'    rolling-12-month window), `period_start` may fall mid-month - that leading partial month is discarded, so the
+#'    grid starts at the next full month, matching a "trailing 12 full months" view. In "custom" mode (the Custom
+#'    tab's month-granularity view - see resolve_plot_granularity()), the opposite: `period_start` is a user-picked
+#'    date with no reason to discard whatever data precedes the next month boundary, so the leading partial month is
+#'    kept instead. Both "lookback" and "custom" run through `period_end`'s month, kept even when that trailing month
+#'    is itself partial.
+#'
+#' @param period_start - Date, the period's start (first of month for "calendar", may be mid-month otherwise)
+#' @param period_end - Date, the period's end (only used in "lookback"/"custom" modes)
+#' @param date_range_mode - one of "calendar", "lookback", "custom"
+#'
+#' @return Date vector - first-of-month dates, ascending
+calc_year_view_months <- function(period_start, period_end, date_range_mode) {
+    if (identical(date_range_mode, "calendar")) {
+        return(seq(period_start, by = "month", length.out = 12))
+    }
+
+    first_month      <- floor_date(period_start, unit = "month")
+    first_full_month <- if (identical(date_range_mode, "custom") || identical(first_month, period_start)) {
+        first_month
+    } else {
+        first_month %m+% months(1)
+    }
+    seq(first_full_month, floor_date(period_end, unit = "month"), by = "month")
+}
+
+
 #' Format Year View Month Labels
-#'    Lookback mode's month grid can span 13 calendar months in edge cases (e.g. the rolling window's start already
-#'    lands on the 1st), which would repeat a bare month abbreviation - appending the year keeps every label unique.
-#'    Calendar mode is always exactly 12 distinct months, so a bare abbreviation is unambiguous.
+#'    Lookback/custom mode's month grid can span more than 12 calendar months (or cross a year boundary at all),
+#'    which would repeat a bare month abbreviation - appending the year keeps every label unique. Calendar mode is
+#'    always exactly 12 distinct months in one year, so a bare abbreviation is unambiguous.
 #'
 #' @param months - Date vector, first-of-month dates
-#' @param date_range_mode - one of "calendar", "lookback"
+#' @param date_range_mode - one of "calendar", "lookback", "custom"
 #'
 #' @return character vector
 format_year_view_month_labels <- function(months, date_range_mode) {
-    if (identical(date_range_mode, "lookback")) {
-        format(months, "%b '%y")
-    } else {
+    if (identical(date_range_mode, "calendar")) {
         format(months, "%b")
+    } else {
+        format(months, "%b '%y")
     }
 }
 
@@ -422,6 +458,61 @@ build_year_month_x_axis <- function(full_months_grid, date_range_mode, full_scre
 }
 
 
+#' Calculate Custom Tab Week Grid
+#'    The full weeks shown in a "custom"-range showcase plot at "week" granularity - analogous to
+#'    calc_year_view_months(), but custom ranges are never calendar-aligned, so there's only one (lookback-style)
+#'    variant: the grid starts at the week containing period_start and runs through the week containing period_end.
+#'
+#' @param period_start - Date, the period's start
+#' @param period_end - Date, the period's end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - see resolve_week_start_day()
+#'
+#' @return Date vector - week-start dates, ascending
+calc_week_view_weeks <- function(period_start, period_end, week_start_day) {
+    week_start <- resolve_week_start_day(week_start_day)
+    first_week <- floor_date(period_start, unit = "week", week_start = week_start)
+    last_week  <- floor_date(period_end, unit = "week", week_start = week_start)
+    seq(first_week, last_week, by = "week")
+}
+
+
+#' Format Custom Tab Week Grid Labels
+#'    Appends the year whenever the grid spans more than one calendar year, mirroring
+#'    format_year_view_month_labels()'s lookback treatment - a bare "Jan 5" would otherwise be ambiguous across years
+#'    for a multi-year custom range.
+#'
+#' @param weeks - Date vector, week-start dates
+#'
+#' @return character vector
+format_week_view_labels <- function(weeks) {
+    if (length(unique(format(weeks, "%Y"))) > 1) {
+        format(weeks, "%b %d '%y")
+    } else {
+        format(weeks, "%b %d")
+    }
+}
+
+
+#' Build Showcase Plot Custom-Tab Week X Axis
+#'    Shared by every showcase plot's "week"-granularity custom view - analogous to build_year_month_x_axis().
+#'
+#' @param weeks_grid - Date vector, as returned by calc_week_view_weeks()
+#' @param full_screen - logical, whether the value box is currently full screen
+#' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
+#'
+#' @return list - a plotly xaxis spec
+build_week_x_axis <- function(weeks_grid, full_screen, axis_font_size) {
+    list(title          = "",
+        tickmode       = "array",
+        tickvals       = seq_along(weeks_grid),
+        ticktext       = format_week_view_labels(weeks_grid),
+        range          = c(0.5, length(weeks_grid) + 0.5),
+        showticklabels = full_screen,
+        tickfont       = list(size = axis_font_size),
+        fixedrange     = !full_screen)
+}
+
+
 #' Build Showcase Plot Y Axis
 #'    Shared by every showcase plot, year view and non-year view alike. `y_axis_title` is blank by default, matching
 #'    every plot except sleep's - only shown full screen, alongside the tick labels.
@@ -488,27 +579,31 @@ humanize_label <- function(label) {
 
 
 #' Build Steps Bar Plot
-#'    Daily steps for "week"/"month"/"custom", or avg steps per day by month for "year". Includes a reference line at
-#'    steps_goal steps/day, omitted if steps_goal is NULL or NA.
+#'    Daily steps at "day" granularity, or avg steps per day by week/month at "week"/"month" granularity - see
+#'    resolve_plot_granularity(). Includes a reference line at steps_goal steps/day, omitted if steps_goal is NULL or
+#'    NA.
 #'
 #' @param df - tibble with columns `date` and `steps`
-#' @param time_frame - one of "week", "month", "year", "custom"
-#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
 #' @param steps_goal - numeric or NULL, daily steps goal for the reference line
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_steps_plot <- function(df, time_frame, date_range_mode, period_start, period_end, steps_goal, full_screen = FALSE,
-                             axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(time_frame, "year")) {
+build_steps_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day, steps_goal,
+                             full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
+    if (identical(granularity, "month")) {
         monthly_steps <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
             group_by(month) |>
             summarise(steps = mean(steps, na.rm = TRUE), .groups = "drop")
-        
+
         full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
 
         plot_data <- full_months_grid |>
@@ -519,6 +614,22 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
         plot_title <- "Avg Steps per Day"
         bar_width  <- NULL
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else if (identical(granularity, "week")) {
+        weekly_steps <- df |>
+            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
+            group_by(week) |>
+            summarise(steps = mean(steps, na.rm = TRUE), .groups = "drop")
+
+        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
+
+        plot_data <- tibble(week = weeks_grid) |>
+            left_join(weekly_steps, by = "week") |>
+            arrange(week)
+
+        x_vals     <- match(plot_data$week, weeks_grid)
+        plot_title <- "Avg Steps per Day"
+        bar_width  <- NULL
+        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
     } else {
         plot_data <- df |>
             arrange(date)
@@ -568,36 +679,56 @@ build_steps_plot <- function(df, time_frame, date_range_mode, period_start, peri
 
 
 #' Build Resting Heart Rate Line Plot
-#'    Daily resting heart rate for "week"/"month"/"custom", shown as a line, or monthly averages for "year". Days with
-#'    no reading are left as gaps rather than zeroed, since a missing reading isn't a 0 bpm reading.
+#'    Daily resting heart rate at "day" granularity, shown as a line, or averages by week/month at "week"/"month"
+#'    granularity - see resolve_plot_granularity(). Days/buckets with no reading are left as gaps rather than
+#'    zeroed, since a missing reading isn't a 0 bpm reading.
 #'
 #' @param df - tibble with columns `date` and `resting_heart_rate_bpm`
-#' @param time_frame - one of "week", "month", "year", "custom"
-#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, period_start, period_end,
+build_resting_heart_rate_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day,
                                           full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(time_frame, "year")) {
+    if (identical(granularity, "month")) {
         monthly_bpm <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
             group_by(month) |>
             summarise(resting_heart_rate_bpm = mean(resting_heart_rate_bpm, na.rm = TRUE), .groups = "drop")
-        
+
         full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
-        
+
         plot_data <- full_months_grid |>
             left_join(monthly_bpm, by = "month") |>
             arrange(month)
-        
+
         x_vals     <- match(plot_data$month, full_months_grid$month)
         y_vals     <- plot_data$resting_heart_rate_bpm
         plot_title <- "Avg Resting Heart Rate"
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else if (identical(granularity, "week")) {
+        weekly_bpm <- df |>
+            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
+            group_by(week) |>
+            summarise(resting_heart_rate_bpm = mean(resting_heart_rate_bpm, na.rm = TRUE), .groups = "drop")
+
+        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
+
+        plot_data <- tibble(week = weeks_grid) |>
+            left_join(weekly_bpm, by = "week") |>
+            arrange(week)
+
+        x_vals     <- match(plot_data$week, weeks_grid)
+        y_vals     <- plot_data$resting_heart_rate_bpm
+        plot_title <- "Avg Resting Heart Rate"
+        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
     } else {
         plot_data <- df |>
             arrange(date)
@@ -632,23 +763,27 @@ build_resting_heart_rate_plot <- function(df, time_frame, date_range_mode, perio
 
 #' Build Weight Line Plot
 #'    Weight might be logged sporadically, so like build_resting_heart_rate_plot(), this never zero-fills or
-#'    interpolates missing days - only rows actually present in `df` are plotted, against a pinned full-period
-#'    x-axis so isolated points still land in the right place across gaps. Draws an optional horizontal reference
-#'    line at weight_goal lbs, omitted if weight_goal is NULL or NA.
+#'    interpolates missing days/buckets - only rows actually present in `df` (or, at "week"/"month" granularity,
+#'    buckets with at least one reading) are plotted, against a pinned full-period x-axis so isolated points still
+#'    land in the right place across gaps. Draws an optional horizontal reference line at weight_goal lbs, omitted if
+#'    weight_goal is NULL or NA.
 #'
 #' @param df - tibble with columns `date` and `weight_lbs`, already trimmed to the selected period
-#' @param time_frame - one of "week", "month", "year", "custom"
-#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
 #' @param weight_goal - numeric or NULL, target weight (lbs) for the reference line
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_weight_plot <- function(df, time_frame, date_range_mode, period_start, period_end, weight_goal,
+build_weight_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day, weight_goal,
                               full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(time_frame, "year")) {
+    if (identical(granularity, "month")) {
         monthly_weight <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
             group_by(month) |>
@@ -664,6 +799,22 @@ build_weight_plot <- function(df, time_frame, date_range_mode, period_start, per
         y_vals     <- plot_data$weight_lbs
         plot_title <- "Avg Weight"
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else if (identical(granularity, "week")) {
+        weekly_weight <- df |>
+            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
+            group_by(week) |>
+            summarise(weight_lbs = mean(weight_lbs, na.rm = TRUE), .groups = "drop")
+
+        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
+
+        plot_data <- tibble(week = weeks_grid) |>
+            left_join(weekly_weight, by = "week") |>
+            arrange(week)
+
+        x_vals     <- match(plot_data$week, weeks_grid)
+        y_vals     <- plot_data$weight_lbs
+        plot_title <- "Avg Weight"
+        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
     } else {
         plot_data <- df |>
             arrange(date)
@@ -722,16 +873,19 @@ build_weight_plot <- function(df, time_frame, date_range_mode, period_start, per
 #'
 #' @param df - tibble with columns `date`, `heart_rate_zone`, `minutes`
 #' @param zone_defs - tibble with columns `date`, `heart_rate_zone`, `min_bpm`, `max_bpm`
-#' @param time_frame - one of "week", "month", "year", "custom"
-#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mode, period_start, period_end,
-                                        full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
+build_heart_rate_zones_plot <- function(df, zone_defs, granularity, date_range_mode, period_start, period_end,
+                                        week_start_day, full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
     df <- df |>
         filter(!(heart_rate_zone %in% HEART_RATE_ZONES_TO_EXCLUDE))
     
@@ -757,7 +911,7 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
         left_join(zone_defs, by = c("date", "heart_rate_zone")) |>
         arrange(date)
     
-    if (identical(time_frame, "year")) {
+    if (identical(granularity, "month")) {
         monthly_minutes <- daily_minutes |>
             mutate(month = floor_date(date, unit = "month")) |>
             group_by(month, heart_rate_zone) |>
@@ -765,9 +919,9 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
                       min_bpm = round(mean(min_bpm, na.rm = TRUE)),
                       max_bpm = round(mean(max_bpm, na.rm = TRUE)),
                       .groups = "drop")
-        
+
         full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
-        
+
         plot_data <- expand_grid(month = full_months_grid$month, heart_rate_zone = zones) |>
             left_join(monthly_minutes, by = c("month", "heart_rate_zone")) |>
             mutate(minutes     = coalesce(minutes, 0),
@@ -776,11 +930,35 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
                    hover_text  = glue("{format(month, '%b %Y')}<br>{humanize_label(heart_rate_zone)}: ",
                                       "{round(minutes)} min{bpm_range}")) |>
             arrange(month)
-        
+
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Heart Rate Zones per Day"
         bar_width  <- NULL
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else if (identical(granularity, "week")) {
+        weekly_minutes <- daily_minutes |>
+            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
+            group_by(week, heart_rate_zone) |>
+            summarise(minutes = mean(minutes, na.rm = TRUE),
+                      min_bpm = round(mean(min_bpm, na.rm = TRUE)),
+                      max_bpm = round(mean(max_bpm, na.rm = TRUE)),
+                      .groups = "drop")
+
+        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
+
+        plot_data <- expand_grid(week = weeks_grid, heart_rate_zone = zones) |>
+            left_join(weekly_minutes, by = c("week", "heart_rate_zone")) |>
+            mutate(minutes     = coalesce(minutes, 0),
+                   bpm_range   = ifelse((is.na(min_bpm) | is.na(max_bpm)), "",
+                                        glue("<br>{min_bpm}-{max_bpm} bpm avg")),
+                   hover_text  = glue("Week of {format(week, '%b %d, %Y')}<br>{humanize_label(heart_rate_zone)}: ",
+                                      "{round(minutes)} min{bpm_range}")) |>
+            arrange(week)
+
+        x_vals     <- match(plot_data$week, weeks_grid)
+        plot_title <- "Avg Heart Rate Zones per Day"
+        bar_width  <- NULL
+        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
     } else {
         plot_data <- daily_minutes |>
             mutate(bpm_range  = ifelse((is.na(min_bpm) | is.na(max_bpm)), "", glue("<br>{min_bpm}-{max_bpm} bpm")),
@@ -827,36 +1005,55 @@ build_heart_rate_zones_plot <- function(df, zone_defs, time_frame, date_range_mo
 
 
 #' Build Calories Burned Line Plot
-#'    Daily total calories burned for "week"/"month"/"custom", shown as a line, or avg kcal per day by month for
-#'    "year". Missing days (see get_daily_total_calories()) render as gaps rather than 0, matching the resting heart
-#'    rate plot's treatment of NA.
+#'    Daily total calories burned at "day" granularity, shown as a line, or avg kcal per day by week/month at
+#'    "week"/"month" granularity - see resolve_plot_granularity(). Missing days/buckets (see
+#'    get_daily_total_calories()) render as gaps rather than 0, matching the resting heart rate plot's treatment of
+#'    NA.
 #'
 #' @param df - tibble with columns `date` and `total_calories_kcal`
-#' @param time_frame - one of "week", "month", "year", "custom"
-#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE,
-                                       axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    if (identical(time_frame, "year")) {
+build_calories_burned_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day,
+                                       full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
+    if (identical(granularity, "month")) {
         monthly_calories <- df |>
             mutate(month = floor_date(date, unit = "month")) |>
             group_by(month) |>
             summarise(total_calories_kcal = mean(total_calories_kcal, na.rm = TRUE), .groups = "drop")
-        
+
         full_months_grid <- tibble(month = calc_year_view_months(period_start, period_end, date_range_mode))
-        
+
         plot_data <- full_months_grid |>
             left_join(monthly_calories, by = "month") |>
             arrange(month)
-        
+
         x_vals     <- match(plot_data$month, full_months_grid$month)
         plot_title <- "Avg Calories Burned per Day"
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else if (identical(granularity, "week")) {
+        weekly_calories <- df |>
+            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
+            group_by(week) |>
+            summarise(total_calories_kcal = mean(total_calories_kcal, na.rm = TRUE), .groups = "drop")
+
+        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
+
+        plot_data <- tibble(week = weeks_grid) |>
+            left_join(weekly_calories, by = "week") |>
+            arrange(week)
+
+        x_vals     <- match(plot_data$week, weeks_grid)
+        plot_title <- "Avg Calories Burned per Day"
+        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
     } else {
         plot_data <- df |>
             arrange(date)
@@ -904,16 +1101,19 @@ build_calories_burned_plot <- function(df, time_frame, date_range_mode, period_s
 #'    stacked here alongside LIGHT/REM/DEEP/ASLEEP).
 #'
 #' @param df - tibble with columns `date`, `start_time_utc`, `sleep_stage`, `stage_minutes`, `minutes_asleep`
-#' @param time_frame - one of "week", "month", "year", "custom"
-#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
 #' @param period_start - Date, the full period's start
 #' @param period_end - Date, the full period's uncapped end
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_sleep_plot <- function(df, time_frame, date_range_mode, period_start, period_end, full_screen = FALSE,
-                             axis_font_size = PLOT_AXIS_FONT_SIZE) {
+build_sleep_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day,
+                             full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
     daily_hours <- df |>
         filter(!is.na(sleep_stage) & (sleep_stage != "AWAKE")) |>
         group_by(date, sleep_stage) |>
@@ -934,7 +1134,7 @@ build_sleep_plot <- function(df, time_frame, date_range_mode, period_start, peri
     }
     stages <- stage_order
 
-    if (identical(time_frame, "year")) {
+    if (identical(granularity, "month")) {
         plot_data <- daily_hours |>
             mutate(month = floor_date(date, unit = "month")) |>
             group_by(month, sleep_stage) |>
@@ -954,6 +1154,28 @@ build_sleep_plot <- function(df, time_frame, date_range_mode, period_start, peri
         plot_title <- "Avg Sleep Stages per Day"
         bar_width  <- NULL
         x_axis     <- build_year_month_x_axis(full_months_grid, date_range_mode, full_screen, axis_font_size)
+    } else if (identical(granularity, "week")) {
+        week_start <- resolve_week_start_day(week_start_day)
+
+        plot_data <- daily_hours |>
+            mutate(week = floor_date(date, unit = "week", week_start = week_start)) |>
+            group_by(week, sleep_stage) |>
+            summarise(hours = mean(hours, na.rm = TRUE), .groups = "drop") |>
+            arrange(week)
+
+        total_data <- daily_total |>
+            mutate(week = floor_date(date, unit = "week", week_start = week_start)) |>
+            group_by(week) |>
+            summarise(total_hours = mean(total_hours, na.rm = TRUE), .groups = "drop") |>
+            arrange(week)
+
+        weeks_grid <- calc_week_view_weeks(period_start, period_end, week_start_day)
+
+        x_vals     <- match(plot_data$week, weeks_grid)
+        total_x    <- match(total_data$week, weeks_grid)
+        plot_title <- "Avg Sleep Stages per Day"
+        bar_width  <- NULL
+        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
     } else {
         plot_data  <- daily_hours |> arrange(date)
         total_data <- daily_total |> arrange(date)
@@ -1243,26 +1465,29 @@ build_activity_summary <- function(df, start_date, end_date, time_frame) {
 #' @param start_date - Date, inclusive start of the selected range
 #' @param end_date - Date, inclusive end of the selected range, capped at today
 #' @param period_end - Date, the full period's uncapped end
-#' @param time_frame - one of "week", "month", "year", "custom"
-#' @param date_range_mode - one of "calendar", "lookback" (only relevant when time_frame is "year")
+#' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
+#' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
+#'   see calc_year_view_months()
+#' @param week_start_day - character, day of the week (e.g. "Sunday", "Monday") - only relevant when granularity is
+#'   "week"
 #' @param exercise_goal - numeric or NULL, daily exercise minutes goal for the reference line
 #' @param full_screen - logical, whether the value box is currently full screen
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame, date_range_mode, exercise_goal,
-                                full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
+build_exercise_plot <- function(df, start_date, end_date, period_end, granularity, date_range_mode, week_start_day,
+                                exercise_goal, full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
     daily_minutes <- df |>
         group_by(date, exercise_type) |>
         summarise(minutes = sum(active_duration_min, na.rm = TRUE), .groups = "drop")
-    
+
     known_type_order <- unlist(EXERCISE_TYPE_GROUPS, use.names = FALSE)
     types_in_data     <- unique(daily_minutes$exercise_type)
     ordered_known     <- known_type_order[known_type_order %in% types_in_data]
     ordered_other     <- sort(types_in_data[!(types_in_data %in% known_type_order)])
     types_present     <- c(ordered_known, ordered_other)
-    
-    if (identical(time_frame, "year")) {
+
+    if (identical(granularity, "month")) {
         full_year_grid <- expand_grid(date = seq(start_date, end_date, by = "day"), exercise_type = types_present)
         
         daily_filled <- full_year_grid |>
@@ -1294,6 +1519,36 @@ build_exercise_plot <- function(df, start_date, end_date, period_end, time_frame
                       .groups = "drop") |>
             arrange(month)
         total_x <- match(total_data$month, full_months_grid$month)
+    } else if (identical(granularity, "week")) {
+        full_range_grid <- expand_grid(date = seq(start_date, end_date, by = "day"), exercise_type = types_present)
+
+        daily_filled <- full_range_grid |>
+            left_join(daily_minutes, by = c("date", "exercise_type")) |>
+            mutate(minutes = coalesce(minutes, 0))
+
+        weekly_minutes <- daily_filled |>
+            mutate(week = floor_date(date, unit = "week", week_start = resolve_week_start_day(week_start_day))) |>
+            group_by(week, exercise_type) |>
+            summarise(minutes = mean(minutes, na.rm = TRUE), .groups = "drop")
+
+        weeks_grid <- calc_week_view_weeks(start_date, period_end, week_start_day)
+
+        # A week absent from weekly_minutes hasn't happened yet - see the "year" branch's identical comment above.
+        plot_data <- expand_grid(week = weeks_grid, exercise_type = types_present) |>
+            left_join(weekly_minutes, by = c("week", "exercise_type")) |>
+            arrange(week)
+
+        x_vals     <- match(plot_data$week, weeks_grid)
+        plot_title <- "Avg Exercise Minutes per Day"
+        bar_width  <- NULL
+        x_axis     <- build_week_x_axis(weeks_grid, full_screen, axis_font_size)
+
+        total_data <- plot_data |>
+            group_by(week) |>
+            summarise(total_minutes = if (all(is.na(minutes))) NA_real_ else sum(minutes, na.rm = TRUE),
+                      .groups = "drop") |>
+            arrange(week)
+        total_x <- match(total_data$week, weeks_grid)
     } else {
         full_days_grid <- tibble(date = seq(start_date, end_date, by = "day"))
 
