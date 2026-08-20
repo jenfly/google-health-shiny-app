@@ -59,6 +59,9 @@ PLOT_TITLE_FONT_DELTA <- 3
 SHOWCASE_MARGIN_FULL_SCREEN <- list(t = 60, r = 20, b = 40, l = 50)
 SHOWCASE_MARGIN_SMALL       <- list(t = 4,  r = 4,  b = 4,  l = 4)
 
+SHOWCASE_WIDTH             <- 0.5
+SHOWCASE_WIDTH_FULL_SCREEN <- "100%"
+
 # Explicit width (in ms, since these traces use a date-typed x-axis) for daily-cadence bar traces. Plotly infers bar
 # width from the spacing between data points, which collapses to a hairline when only one point is present (e.g.
 # viewing a week that starts today) - an explicit width sidesteps that regardless of point count.

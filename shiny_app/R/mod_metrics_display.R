@@ -437,8 +437,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 )),
                 glue("{format(total_steps, big.mark = ',')} total"),
                 showcase        = plotlyOutput(session$ns("steps_plot"), height = "100%"),
-                showcase_layout = showcase_left_center(width                  = 0.5,
-                                                       width_full_screen      = "100%",
+                showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
+                                                       width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,
                                                        max_height             = "150px",
                                                        max_height_full_screen = 0.5),
                 full_screen     = TRUE
@@ -482,8 +482,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 title           = "Exercise",
                 value           = HTML(glue('{avg_duration}<span class="valuebox-subtext"> per day</span>')),
                 showcase        = plotlyOutput(session$ns("exercise_plot"), height = "100%"),
-                showcase_layout = showcase_left_center(width                  = 0.5,
-                                                       width_full_screen      = "100%",
+                showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
+                                                       width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,
                                                        max_height             = "150px",
                                                        max_height_full_screen = 0.5),
                 full_screen     = TRUE
@@ -555,8 +555,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                     glue("{latest_reading$resting_heart_rate_bpm} bpm latest")
                 },
                 showcase        = plotlyOutput(session$ns("resting_heart_rate_plot"), height = "100%"),
-                showcase_layout = showcase_left_center(width                  = 0.5,
-                                                       width_full_screen      = "100%",
+                showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
+                                                       width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,
                                                        max_height             = "150px",
                                                        max_height_full_screen = 0.5),
                 full_screen     = TRUE
@@ -601,8 +601,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                      value = HTML(lines[1])),
                 body_lines,
                 list(showcase        = plotlyOutput(session$ns("heart_rate_zones_plot"), height = "100%"),
-                     showcase_layout = showcase_left_center(width                  = 0.5,
-                                                            width_full_screen      = "100%",
+                     showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
+                                                            width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,
                                                             max_height             = "150px",
                                                             max_height_full_screen = 0.6),
                      full_screen     = TRUE)
@@ -650,8 +650,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                     glue("{format(round(latest_reading$total_calories_kcal), big.mark = ',')} kcal latest")
                 },
                 showcase        = plotlyOutput(session$ns("calories_burned_plot"), height = "100%"),
-                showcase_layout = showcase_left_center(width                  = 0.5,
-                                                       width_full_screen      = "100%",
+                showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
+                                                       width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,
                                                        max_height             = "150px",
                                                        max_height_full_screen = 0.5),
                 full_screen     = TRUE
@@ -694,8 +694,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                     HTML(paste(summary$body_lines, collapse = "<br>"))
                 },
                 showcase        = plotlyOutput(session$ns("sleep_plot"), height = "100%"),
-                showcase_layout = showcase_left_center(width                  = 0.5,
-                                                       width_full_screen      = "100%",
+                showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
+                                                       width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,
                                                        max_height             = "150px",
                                                        max_height_full_screen = 0.5),
                 full_screen     = TRUE
@@ -761,8 +761,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 )),
                 glue("{latest_reading$weight_lbs} lbs latest"),
                 showcase        = plotlyOutput(session$ns("weight_plot"), height = "100%"),
-                showcase_layout = showcase_left_center(width                  = 0.5,
-                                                       width_full_screen      = "100%",
+                showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
+                                                       width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,
                                                        max_height             = "150px",
                                                        max_height_full_screen = 0.5),
                 full_screen     = TRUE
