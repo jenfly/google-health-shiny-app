@@ -34,20 +34,3 @@ document.addEventListener('bslib.card', function (e) {
     plotDiv.once('plotly_afterplot', reveal);
     setTimeout(reveal, 800);
 });
-
-// Reports the browser's viewport width to Shiny as input$window_width, so showcase plot font sizes (see
-// resolve_axis_font_size() in R/metrics_helpers.R) can scale up on wider screens. Shiny's built-in
-// session$clientData output width/height reporting is specific to plotOutput()/imageOutput() and doesn't cover
-// plotlyOutput() - confirmed by this never actually updating in production - so this reports window.innerWidth
-// directly instead. Resize handling is debounced to avoid a reactive update (and plot re-render) on every pixel
-// during a live window drag.
-function sendWindowWidth() {
-    Shiny.setInputValue('window_width', window.innerWidth);
-}
-$(document).on('shiny:connected', sendWindowWidth);
-
-var windowWidthResizeTimeout;
-$(window).on('resize', function () {
-    clearTimeout(windowWidthResizeTimeout);
-    windowWidthResizeTimeout = setTimeout(sendWindowWidth, 250);
-});
