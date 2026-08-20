@@ -64,6 +64,7 @@ fetch_rollup_points <- function(access_token, data_type, start_date, end_date, c
             req_auth_bearer_token(access_token) |>
             req_headers(Accept = "application/json") |>
             req_body_json(body) |>
+            req_error(body = \(resp) resp_body_string(resp)) |>
             req_retry(max_tries = 3, backoff = ~ 2)
         
         resp   <- req_perform(req)
@@ -115,6 +116,7 @@ fetch_paginated_points <- function(access_token, url, filter_expr, page_size, ma
                 pageSize  = page_size,
                 pageToken = page_token
             ) |>
+            req_error(body = \(resp) resp_body_string(resp)) |>
             req_retry(
                 max_tries    = 5,
                 is_transient = \(resp) resp_status(resp) == 429 || resp_status(resp) >= 500,
@@ -318,10 +320,18 @@ get_exercise_data <- function(access_token, start_date, end_date, page_size = 25
 #'    25-per-page cap - same caps `exercise` uses, per the `daily-heart-rate-zones` doc's note that the 25-per-page
 #'    cap applies only to `exercise` and `sleep`.
 #'
-#'    UNCONFIRMED: `sleep`'s `interval` field uses the same `SessionTimeInterval` type as `exercise`'s, so this
-#'    assumes the same `civil_start_time` caveat applies here too (see get_exercise_data()) - a day of padding on
-#'    each side, plus computing `date` from the physical `startTime` rather than trusting `civil_start_time`. Not
-#'    yet verified against live data - the `sleep` scope isn't granted yet (see TODO.md).
+#'    Unlike `exercise` (filterable on `interval.civil_start_time`), `sleep`'s `interval` (also a
+#'    `SessionTimeInterval`) only supports filtering on `end_time`/`civil_end_time` - `start_time` and
+#'    `civil_start_time` are both rejected with `INVALID_DATA_POINT_FILTER_DATA_TYPE_MEMBER` (confirmed against
+#'    live data; not documented anywhere as a sleep-specific restriction). Filters on `end_time` (an absolute UTC
+#'    instant, not a local one) padded a day on each side, comfortably wider than any real sleep session's
+#'    start-to-end span.
+#'
+#'    `date` is also computed from `end_time` (wake-up time), not `start_time` (bedtime) - confirmed against real
+#'    fetched data that dating by bedtime lets two different nights land on the same calendar date (one with a
+#'    just-after-midnight bedtime, one with a just-before-midnight bedtime) while the day between them gets none.
+#'    Wake-up time doesn't have that clustering problem, and matches how Fitbit/Apple Health both report "last
+#'    night's sleep" under the morning you woke up.
 #'
 #'    A session with no `stagesSummary` entries (e.g. `CLASSIC`-type sleep with no stage breakdown) still emits one
 #'    row, with `sleep_stage`/`stage_minutes` as NA - dropping it entirely would silently remove that night from any
@@ -375,11 +385,11 @@ get_sleep_data <- function(access_token, start_date, end_date, page_size = 25, m
             tzone = "UTC"
         )
 
-        # Padded a day on each side per the civil_start_time caveat above.
+        # Padded a day on each side - see the "end_time" note above.
         filter_expr <- sprintf(
-            'sleep.interval.civil_start_time >= "%s" AND sleep.interval.civil_start_time < "%s"',
-            format(chunk_start_utc - days(1), "%Y-%m-%dT%H:%M:%S"),
-            format(chunk_end_utc + days(1),   "%Y-%m-%dT%H:%M:%S")
+            'sleep.interval.end_time >= "%s" AND sleep.interval.end_time < "%s"',
+            format(chunk_start_utc - days(1), "%Y-%m-%dT%H:%M:%SZ"),
+            format(chunk_end_utc + days(1),   "%Y-%m-%dT%H:%M:%SZ")
         )
 
         fetch_paginated_points(access_token, url, filter_expr, page_size)
@@ -392,7 +402,13 @@ get_sleep_data <- function(access_token, start_date, end_date, page_size = 25, m
 
         session_start_utc <- ymd_hms(sleep_point$interval$startTime, tz = "UTC")
         session_end_utc   <- ymd_hms(sleep_point$interval$endTime, tz = "UTC")
-        session_date      <- as_date(with_tz(session_start_utc, tzone = USER_TZ))
+        # Dated by wake-up time, not bedtime - unlike exercise (which happens entirely within one day), a sleep
+        # session spans midnight, and bedtimes cluster close to it. Dating by start time let two different nights
+        # land on the same calendar date (one with a just-after-midnight bedtime, one with a just-before-midnight
+        # bedtime) while the day between them got none - confirmed against real fetched data, not just reasoned
+        # about. Wake-up time doesn't have that clustering problem, and matches how Fitbit/Apple Health both
+        # report "last night's sleep" under the morning you woke up.
+        session_date      <- as_date(with_tz(session_end_utc, tzone = USER_TZ))
 
         summary <- sleep_point$summary
         stages  <- summary$stagesSummary
