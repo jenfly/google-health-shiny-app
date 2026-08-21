@@ -190,6 +190,9 @@ server <- function(input, output, session) {
         saved_mode <- get_cookie("date_range_mode")
         if (!is.null(saved_mode) && (saved_mode %in% DATE_RANGE_MODES)) {
             date_range_mode(saved_mode)
+            # Keeps an already-rendered popover's input in sync - output$header only recomputes on token()
+            # changes now (see bindEvent() comment there), so it won't pick this up on its own.
+            updateRadioButtons(session, "date_range_mode", selected = saved_mode)
         }
     }, once = TRUE)
 
@@ -203,6 +206,7 @@ server <- function(input, output, session) {
         saved_day <- get_cookie("week_start_day")
         if (!is.null(saved_day) && (saved_day %in% WEEK_START_DAYS)) {
             week_start_day(saved_day)
+            updateRadioButtons(session, "week_start_day", selected = saved_day)
         }
     }, once = TRUE)
 
@@ -216,6 +220,7 @@ server <- function(input, output, session) {
         saved_goal <- suppressWarnings(as.numeric(get_cookie("steps_goal")))
         if (length(saved_goal) > 0 && !is.na(saved_goal)) {
             steps_goal(saved_goal)
+            updateNumericInput(session, "steps_goal", value = saved_goal)
         }
     }, once = TRUE)
 
@@ -223,6 +228,7 @@ server <- function(input, output, session) {
         saved_goal <- suppressWarnings(as.numeric(get_cookie("exercise_goal")))
         if (length(saved_goal) > 0 && !is.na(saved_goal)) {
             exercise_goal(saved_goal)
+            updateNumericInput(session, "exercise_goal", value = saved_goal)
         }
     }, once = TRUE)
 
@@ -230,6 +236,7 @@ server <- function(input, output, session) {
         saved_goal <- suppressWarnings(as.numeric(get_cookie("weight_goal")))
         if (length(saved_goal) > 0 && !is.na(saved_goal)) {
             weight_goal(saved_goal)
+            updateNumericInput(session, "weight_goal", value = saved_goal)
         }
     }, once = TRUE)
 
@@ -308,6 +315,8 @@ server <- function(input, output, session) {
                            weight_goal     = weight_goal,
                            weight_cache    = weight_cache)
     
+    # Rebuilds only on login-state change - the popover's own inputs write back into these reactiveVals on
+    # every keystroke/click, so depending on them here would tear the open popover down mid-edit.
     output$header <- renderUI({
         show_settings <- identical(APP_CONFIG, "dev-offline") || !is.null(token())
 
@@ -361,7 +370,7 @@ server <- function(input, output, session) {
                      )
                  }
         )
-    })
+    }) |> bindEvent(token(), ignoreNULL = FALSE)
     
     output$content <- renderUI({
         if (!is.null(ngrok_start_error)) {
