@@ -759,7 +759,7 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 value           = HTML(glue(
                     '{avg_weight}<span class="valuebox-subtext"> lbs avg</span>'
                 )),
-                glue("{latest_reading$weight_lbs} lbs latest"),
+                glue("{round(latest_reading$weight_lbs, 1)} lbs latest"),
                 showcase        = plotlyOutput(session$ns("weight_plot"), height = "100%"),
                 showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
                                                        width_full_screen      = SHOWCASE_WIDTH_FULL_SCREEN,

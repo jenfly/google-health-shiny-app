@@ -814,6 +814,17 @@ build_weight_plot <- function(df, granularity, date_range_mode, period_start, pe
         list()
     }
 
+    # Pad the y-axis range so the goal line never lands exactly on the plot's edge - e.g. if every reading this
+    # period is above goal, the goal line would otherwise sit right on top of the x-axis.
+    y_vals <- bucketed$plot_data$value
+    if (!is.null(weight_goal) && !is.na(weight_goal)) {
+        y_vals <- c(y_vals, weight_goal)
+    }
+    y_range <- range(y_vals, na.rm = TRUE)
+    y_pad   <- max(diff(y_range) * 0.1, 1)
+    y_axis  <- c(showcase_yaxis(full_screen, axis_font_size),
+                list(range = c(y_range[1] - y_pad, y_range[2] + y_pad)))
+
     plot_ly(
         x    = bucketed$x_vals,
         y    = bucketed$plot_data$value,
@@ -826,7 +837,7 @@ build_weight_plot <- function(df, granularity, date_range_mode, period_start, pe
         layout(
             title     = chrome$title,
             xaxis     = bucketed$x_axis,
-            yaxis     = showcase_yaxis(full_screen, axis_font_size),
+            yaxis     = y_axis,
             shapes    = goal_shapes,
             margin    = chrome$margin,
             dragmode  = chrome$dragmode,
