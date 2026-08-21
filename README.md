@@ -9,7 +9,7 @@ The app switches between 3 modes based on the `APP_CONFIG` environment variable 
 unset). Deployed and dev-online both authenticate via Google OAuth and fetch live from the Google Health API;
 dev-offline needs neither and reads from local mock CSVs instead.
 
-- **Deployed** (`APP_CONFIG=deployed`) — on shinyapps.io.
+- **Deployed** (`APP_CONFIG=deployed`) — on Posit Connect Cloud.
 - **Online Development** (`APP_CONFIG=dev-online`) — for testing against a stable HTTPS redirect URI without
   deploying each time. See [ngrok Setup](#ngrok-setup-for-local-oauth-testing-macos).
 - **Offline Development** (`APP_CONFIG=dev-offline`, the default) — no API credentials needed; lets you develop and
@@ -24,12 +24,37 @@ dev-offline needs neither and reads from local mock CSVs instead.
 
 ## Deployment
 
+- One-time setup: sign in at [connect.posit.cloud](https://connect.posit.cloud/), then authenticate RStudio
+  against the account:
+```r
+rsconnect::connectCloudUser()
+```
+  (GUI equivalent: **Tools > Global Options > Publishing > Connect...**)
 - Ensure `shiny_app/.Renviron` exists and contains the required
   [environment variables for deployment](#6-set-the-values-in-renviron)
-- Deploy app to shinyapps.io:
+- On initial deployment, or whenever those values have changed, load `shiny_app/.Renviron` into the R session
+  first — only the project-root `.Renviron` loads automatically on session start, so this file needs
+  `readRenviron()` explicitly:
+```r
+readRenviron("shiny_app/.Renviron")
 ```
-rsconnect::deployApp(appDir = "shiny_app", appName = "google-health-dashboard")
+  then deploy app to Posit Connect Cloud, passing `envVars` so rsconnect uploads their current session values
+  (Connect Cloud doesn't read `.Renviron` on its own the way local `Sys.getenv()` does):
+```r
+rsconnect::deployApp(
+    appDir  = "shiny_app",
+    appName = "google-health-dashboard",
+    envVars = c("APP_CONFIG", "GOOGLE_HEALTH_CLIENT_ID", "GOOGLE_HEALTH_CLIENT_SECRET",
+                "GOOGLE_HEALTH_REDIRECT_URI", "GOOGLE_HEALTH_SCOPE",
+                "SESSION_ENCRYPTION_KEY", "USER_TIMEZONE")
+)
 ```
+  On later redeploys where none of these values have changed, `envVars` can be omitted — Connect Cloud keeps
+  the previously set values.
+- After the first deploy, set a custom subdomain under the app's **Settings > URL** in the Connect Cloud
+  dashboard, then update `GOOGLE_HEALTH_REDIRECT_URI` (in `.Renviron`, then redeploy or update it under
+  **Settings > Variables**) and the [OAuth client's authorized redirect URI](#4-create-the-oauth-client) to
+  match, then restart the app.
 
 ## Online Development
 
@@ -82,9 +107,9 @@ one).
 
 - **APIs & Services > Credentials > + Create Credentials > OAuth client ID**
 - Application type: **Web application**
-- **Authorized redirect URIs**: the app's deployed shinyapps.io URL, with a trailing slash, e.g.:
+- **Authorized redirect URIs**: the app's deployed Posit Connect Cloud URL, with a trailing slash, e.g.:
   ```
-  https://your-username.shinyapps.io/google-health-dashboard/
+  https://your-account-name-google-health-dashboard.share.connect.posit.cloud/
   ```
 - Create the client, then copy the **Client ID** and **Client secret** shown
 
@@ -194,8 +219,8 @@ NGROK_PORT=8100
 - The free tier shows a click-through interstitial warning page before reaching the app on each new browser
   session. This shows up once when the OAuth redirect lands — click through, it's not an error.
 - Free plan limits: 20k requests/month, 1GB bandwidth, 3 concurrent endpoints. Won't matter for solo testing.
-- This doesn't replicate shinyapps.io's ephemeral, multi-instance architecture — still verify cookie/OAuth fixes
-  against a real deploy before considering them confirmed.
+- This doesn't replicate Posit Connect Cloud's ephemeral, multi-instance architecture — still verify cookie/OAuth
+  fixes against a real deploy before considering them confirmed.
 
 ---
 
