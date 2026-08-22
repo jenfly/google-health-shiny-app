@@ -773,8 +773,9 @@ build_resting_heart_rate_plot <- function(df, granularity, date_range_mode, peri
 #'    Weight might be logged sporadically, so like build_resting_heart_rate_plot(), this never zero-fills or
 #'    interpolates missing days/buckets - only rows actually present in `df` (or, at "week"/"month" granularity,
 #'    buckets with at least one reading) are plotted, against a pinned full-period x-axis so isolated points still
-#'    land in the right place across gaps. Draws an optional horizontal reference line at weight_goal lbs, omitted if
-#'    weight_goal is NULL or NA.
+#'    land in the right place across gaps. The line uses connectgaps = TRUE so it bridges straight across those gaps
+#'    instead of breaking, rather than implying a 0 lbs reading the way zero-filling would. Draws an optional
+#'    horizontal reference line at weight_goal lbs, omitted if weight_goal is NULL or NA.
 #'
 #' @param df - tibble with columns `date` and `weight_lbs`, already trimmed to the selected period
 #' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
@@ -831,6 +832,7 @@ build_weight_plot <- function(df, granularity, date_range_mode, period_start, pe
         type = "scatter",
         mode = "lines+markers",
         name = "Weight",
+        connectgaps = TRUE,
         line   = list(color = PLOT_COLOR_WEIGHT),
         marker = list(color = PLOT_COLOR_WEIGHT, size = 5)
     ) |>
