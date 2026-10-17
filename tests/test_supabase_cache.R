@@ -103,6 +103,11 @@ supabase_upsert <- function(table, rows, key_columns) {
         stop_supabase_error("fake Supabase is down")
     }
     
+    null_keys <- vapply(key_columns, function(column) anyNA(rows[[column]]), logical(1))
+    if (any(null_keys)) {
+        stop_supabase_error(glue("null value in key column {names(null_keys)[null_keys][1]} violates not-null constraint"))
+    }
+    
     existing <- fake_db[[table]]
     if (!is.null(existing)) {
         existing <- anti_join(existing, rows, by = key_columns)
@@ -130,7 +135,22 @@ fake_zones_fetch <- function(access_token, start_date, end_date) {
            minutes         = rep(c(10, 2), times = length(dates)) + data_version)
 }
 
+fake_sleep_fetch <- function(access_token, start_date, end_date) {
+    fetch_log[[length(fetch_log) + 1]] <<- list(metric = "sleep_sessions", start = start_date, end = end_date)
+    dates <- seq(start_date, end_date, by = "day")
+    starts <- as.POSIXct(dates, tz = "UTC") + 3600
+    staged <- tibble(date = rep(dates, each = 2), start_time_utc = rep(starts, each = 2),
+                     end_time_utc = rep(starts + 28800, each = 2), sleep_stage = rep(c("LIGHT", "REM"), times = length(dates)),
+                     stage_minutes = 100, minutes_asleep = 400, minutes_awake = 30, minutes_in_sleep_period = 430,
+                     minutes_to_fall_asleep = 5, minutes_after_wake_up = 5, nap = FALSE)
+    unstaged <- tibble(date = dates, start_time_utc = starts + 43200, end_time_utc = starts + 50400,
+                       sleep_stage = NA_character_, stage_minutes = NA_real_, minutes_asleep = 171, minutes_awake = 13,
+                       minutes_in_sleep_period = 184, minutes_to_fall_asleep = 0, minutes_after_wake_up = 0, nap = TRUE)
+    bind_rows(staged, unstaged) |> arrange(date, start_time_utc)
+}
+
 CACHE_METRICS$steps$fetch                    <- fake_steps_fetch
+CACHE_METRICS$sleep_sessions$fetch           <- fake_sleep_fetch
 CACHE_METRICS$time_in_heart_rate_zones$fetch <- fake_zones_fetch
 
 reset_world <- function() {
@@ -204,6 +224,20 @@ data_version <- 1
 zones_again <- get_cached_metric("time_in_heart_rate_zones", new_cache_session(), "token", "2026-10-10", "2026-10-16")
 expect("multi-row metric: re-fetch replaces rows without duplicating", NROW(fake_db$google_health_time_in_heart_rate_zones) == 12)
 expect("multi-row metric: refreshed minutes are served", all(zones_again$minutes[zones_again$date == d("2026-10-14")] == c(11, 3)))
+
+# ---- Key columns that can be NA ----
+
+reset_world()
+sleep_session <- new_cache_session()
+sleep_cold    <- get_cached_metric("sleep_sessions", sleep_session, "token", "2026-10-10", "2026-10-14")
+expect("NA sleep_stage does not fail the upsert", !sleep_session$supabase_disabled && is.null(sleep_session$failure_message))
+expect("NA sleep_stage is stored under its placeholder",
+       all(c("LIGHT", "REM", "UNSTAGED") %in% fake_db$google_health_sleep_sessions$sleep_stage))
+expect("sleep coverage advanced", fake_db[[COVERAGE_TABLE]]$covered_through == d("2026-10-14"))
+sleep_warm <- get_cached_metric("sleep_sessions", new_cache_session(), "token", "2026-10-10", "2026-10-12")
+expect("NA sleep_stage is restored on read", (sum(is.na(sleep_warm$sleep_stage)) == 3) && !("UNSTAGED" %in% sleep_warm$sleep_stage))
+expect("cached sleep matches the live fetch",
+       isTRUE(all.equal(sleep_warm, fake_sleep_fetch("t", d("2026-10-10"), d("2026-10-12")), check.attributes = FALSE)))
 
 # ---- Failure handling ----
 

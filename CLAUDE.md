@@ -64,7 +64,8 @@ the requested range from Supabase. Today's rows are held only in `cache_session`
 Supabase failure falls back to a live fetch, disables the cache for the rest of the session, and sets
 `cache_session$failure_message` (the module shows one warning). `dev-offline` bypasses the cache. To cache a new
 metric, add a `CACHE_METRICS` entry (fetcher, key columns, column types) and a matching table, then call
-`get_cached_metric()` from its stage. `R/supabase_client.R` is the PostgREST layer (paginated select, chunked upsert,
+`get_cached_metric()` from its stage. A key column that can be NA in fetcher output (`sleep_stage` for sessions with no
+stage breakdown) needs a `null_key_placeholders` entry, since primary key columns can't be null. `R/supabase_client.R` is the PostgREST layer (paginated select, chunked upsert,
 delete) and raises `supabase_error` on any failure.
 
 **Auth flow (`R/oauth.R`, `R/session_crypto.R`, `app.R`):** standard OAuth2 code exchange, but the refresh token is

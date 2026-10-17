@@ -14,7 +14,8 @@ COVERAGE_TABLE        <- "google_health_cache_coverage"
 COVERAGE_COLUMN_TYPES <- c(metric = "character", covered_from = "date", covered_through = "date")
 
 # One entry per cached metric. The name is the table suffix and the `metric` value in the coverage table. Column types
-# and order match what each fetcher returns.
+# and order match what each fetcher returns. `null_key_placeholders` (optional) maps a key column that can be NA in the
+# fetcher's output to the value stored in its place, since primary key columns cannot be null.
 CACHE_METRICS <- list(
     steps = list(
         fetch        = get_daily_steps,
@@ -57,19 +58,21 @@ CACHE_METRICS <- list(
                          max_bpm         = "integer")
     ),
     sleep_sessions = list(
-        fetch        = get_sleep_data,
-        key_columns  = c("date", "start_time_utc", "sleep_stage"),
-        column_types = c(date                    = "date",
-                         start_time_utc          = "timestamp",
-                         end_time_utc            = "timestamp",
-                         sleep_stage             = "character",
-                         stage_minutes           = "numeric",
-                         minutes_asleep          = "numeric",
-                         minutes_awake           = "numeric",
-                         minutes_in_sleep_period = "numeric",
-                         minutes_to_fall_asleep  = "numeric",
-                         minutes_after_wake_up   = "numeric",
-                         nap                     = "logical")
+        fetch                 = get_sleep_data,
+        key_columns           = c("date", "start_time_utc", "sleep_stage"),
+        # Sessions with no stage breakdown (e.g. CLASSIC-type sleep) have an NA sleep_stage.
+        null_key_placeholders = c(sleep_stage = "UNSTAGED"),
+        column_types          = c(date                    = "date",
+                                  start_time_utc          = "timestamp",
+                                  end_time_utc            = "timestamp",
+                                  sleep_stage             = "character",
+                                  stage_minutes           = "numeric",
+                                  minutes_asleep          = "numeric",
+                                  minutes_awake           = "numeric",
+                                  minutes_in_sleep_period = "numeric",
+                                  minutes_to_fall_asleep  = "numeric",
+                                  minutes_after_wake_up   = "numeric",
+                                  nap                     = "logical")
     ),
     weight = list(
         fetch        = get_weight_data,
@@ -109,6 +112,36 @@ new_cache_session <- function() {
 #' @return character
 cache_table_name <- function(metric_name) {
     glue("google_health_{metric_name}")
+}
+
+
+#' Replace NA Key Values With Their Stored Placeholders
+#'
+#' @param rows - tibble of fetcher output
+#' @param placeholders - named character vector, key column to stored value; NULL for none
+#'
+#' @return tibble
+encode_null_keys <- function(rows, placeholders) {
+    for (column_name in names(placeholders)) {
+        rows[[column_name]] <- coalesce(rows[[column_name]], placeholders[[column_name]])
+    }
+    
+    rows
+}
+
+
+#' Restore NA Key Values From Their Stored Placeholders
+#'
+#' @param rows - tibble read from Supabase
+#' @param placeholders - named character vector, key column to stored value; NULL for none
+#'
+#' @return tibble
+decode_null_keys <- function(rows, placeholders) {
+    for (column_name in names(placeholders)) {
+        rows[[column_name]] <- na_if(rows[[column_name]], placeholders[[column_name]])
+    }
+    
+    rows
 }
 
 
@@ -217,7 +250,7 @@ sync_interval <- function(metric_name, interval, cache_session, access_token, to
     fetched_rows <- metric$fetch(access_token = access_token, start_date = interval$start, end_date = interval$end)
     
     supabase_upsert(cache_table_name(metric_name),
-                    filter(fetched_rows, date < today),
+                    encode_null_keys(filter(fetched_rows, date < today), metric$null_key_placeholders),
                     key_columns = metric$key_columns)
     
     last_stored_date <- min(interval$end, today - 1)
@@ -251,7 +284,8 @@ read_cached_range <- function(metric_name, cache_session, start_date, end_date, 
         stored_rows <- supabase_select(cache_table_name(metric_name),
                                        metric$column_types,
                                        metric$key_columns,
-                                       build_date_range_filters(start_date, last_stored_date))
+                                       build_date_range_filters(start_date, last_stored_date)) |>
+            decode_null_keys(metric$null_key_placeholders)
     }
     
     today_rows <- NULL
