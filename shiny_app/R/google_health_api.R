@@ -632,54 +632,6 @@ get_weight_data <- function(access_token, start_date, end_date, page_size = 1000
 }
 
 
-#' Get Weight Samples From The Google Health API, Cached Across Repeated Calls
-#'    Wraps get_weight_data() with a simple contiguous-range cache. mod_metrics_display.R's four tab instances
-#'    (week/month/year/custom) each independently request their own padded lookback window for the "latest known
-#'    weight" value-box fallback (see WEIGHT_LOOKBACK_PAD_DAYS) - those windows overlap heavily, so without this,
-#'    visiting all four tabs re-fetches largely the same weight history four times. `weight_cache` is a plain
-#'    (non-reactive) environment shared by reference across all four instances for one session - created once in
-#'    app.R and passed into every metrics_display_server() call, not a reactive value.
-#'
-#'    The cache tracks a single contiguous [weight_cache$start, weight_cache$end] interval. A request fully inside
-#'    that interval is served entirely from the cached data with no API call. Otherwise only the missing portion -
-#'    from the request's own start_date/end_date out to the cache's current boundary - is fetched and merged in,
-#'    which also closes any gap correctly if the request doesn't overlap the existing interval at all (e.g. paging a
-#'    Year view many years further back than anything fetched so far in this session).
-#'
-#' @param weight_cache Environment with `data` (tibble or NULL), `start` (Date or NULL), `end` (Date or NULL).
-#' @param access_token OAuth2 access token (character), passed through to get_weight_data() on a cache miss.
-#' @param start_date Date, inclusive.
-#' @param end_date Date, inclusive.
-#'
-#' @return A tibble matching get_weight_data()'s output, trimmed to rows with `date` in [start_date, end_date].
-get_weight_data_cached <- function(weight_cache, access_token, start_date, end_date) {
-    if (is.null(weight_cache$data)) {
-        weight_cache$data  <- get_weight_data(access_token, start_date, end_date)
-        weight_cache$start <- start_date
-        weight_cache$end   <- end_date
-    } else {
-        if (start_date < weight_cache$start) {
-            older <- get_weight_data(access_token, start_date, weight_cache$start - days(1))
-            weight_cache$data <- bind_rows(older, weight_cache$data) |>
-                distinct(sample_time_utc, .keep_all = TRUE) |>
-                arrange(sample_time_utc)
-            weight_cache$start <- start_date
-        }
-
-        if (end_date > weight_cache$end) {
-            newer <- get_weight_data(access_token, weight_cache$end + days(1), end_date)
-            weight_cache$data <- bind_rows(weight_cache$data, newer) |>
-                distinct(sample_time_utc, .keep_all = TRUE) |>
-                arrange(sample_time_utc)
-            weight_cache$end <- end_date
-        }
-    }
-
-    weight_cache$data |>
-        filter((date >= start_date) & (date <= end_date))
-}
-
-
 #' Get Daily Time In Heart Rate Zones From The Google Health API Over A Date Range
 #'    `time-in-heart-rate-zone` only supports rollup/dailyRollUp (no `list`), so this always aggregates server-side.
 #'    Returned in long format - one row per date x zone - so missing zone/day combinations can be filled in

@@ -46,7 +46,7 @@ rsconnect::deployApp(
     appName = "google-health-dashboard",
     envVars = c("APP_CONFIG", "GOOGLE_HEALTH_CLIENT_ID", "GOOGLE_HEALTH_CLIENT_SECRET",
                 "GOOGLE_HEALTH_REDIRECT_URI", "GOOGLE_HEALTH_SCOPE",
-                "SESSION_ENCRYPTION_KEY", "USER_TIMEZONE")
+                "SESSION_ENCRYPTION_KEY", "USER_TIMEZONE", "SUPABASE_URL", "SUPABASE_SECRET_KEY")
 )
 ```
   On later redeploys where none of these values have changed, `envVars` can be omitted — Connect Cloud keeps
@@ -80,6 +80,23 @@ shiny::runApp("shiny_app", launch.browser = T)
 ```
 
 ---
+
+# Supabase Cache
+
+Metrics fetched from the Google Health API are cached in Supabase so long date ranges aren't re-fetched from Google
+on every session. The cache lives in the `google_health_*` tables (one per metric, plus
+`google_health_cache_coverage`, which records the date range each metric has cached) of the Supabase project.
+
+- **Configuration:** `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `.Renviron` (and in the deployed app's environment
+  variables). The secret key bypasses row level security, so keep it out of source control and out of the browser.
+  RLS is enabled on every cache table with no policies, so the publishable key cannot read or write them.
+- **Behavior:** only date ranges missing from the cache are fetched from Google. The last 3 days of cached data are
+  re-fetched once per session in case a device synced late. Today's data is shown but never stored.
+- **Failure:** if Supabase is unreachable, the app loads straight from Google Health, as it did before the cache, and
+  shows a warning.
+- **Offline:** `dev-offline` never uses the cache.
+- **Tests:** `Rscript tests/test_supabase_cache.R` checks the cache logic against in-memory fakes of Supabase and
+  Google (no network or credentials needed).
 
 # Google Health API OAuth Setup
 
@@ -134,6 +151,8 @@ GOOGLE_HEALTH_REDIRECT_URI=<same redirect URI registered in step 4, trailing sla
 GOOGLE_HEALTH_SCOPE="https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly https://www.googleapis.com/auth/googlehealth.sleep.readonly"
 SESSION_ENCRYPTION_KEY=<key from step 5>
 USER_TIMEZONE=<your IANA timezone, e.g. America/Vancouver - defaults to America/Vancouver if unset>
+SUPABASE_URL=<project URL, e.g. https://<project-ref>.supabase.co>
+SUPABASE_SECRET_KEY=<secret key (sb_secret_...) from the Supabase project's API Keys settings>
 ```
 
 This file must be in the `shiny_app` folder at the same level as `app.R` to ensure it is bundled in deployment.

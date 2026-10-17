@@ -11,6 +11,8 @@ source("R/oauth.R",               local = T)
 source("R/ngrok.R",               local = T)
 source("R/mock_data.R",           local = T)
 source("R/google_health_api.R",   local = T)
+source("R/supabase_client.R",     local = T)
+source("R/supabase_cache.R",      local = T)
 source("R/download_helpers.R",    local = T)
 source("R/metrics_helpers.R",     local = T)
 source("R/mod_metrics_display.R", local = T)
@@ -24,6 +26,8 @@ GOOGLE_HEALTH_REDIRECT_URI  <- Sys.getenv("GOOGLE_HEALTH_REDIRECT_URI")
 GOOGLE_HEALTH_SCOPE         <- Sys.getenv("GOOGLE_HEALTH_SCOPE")
 GOOGLE_HEALTH_AUTH_URL      <- "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_HEALTH_TOKEN_URL     <- "https://oauth2.googleapis.com/token"
+SUPABASE_URL                <- Sys.getenv("SUPABASE_URL")
+SUPABASE_SECRET_KEY         <- Sys.getenv("SUPABASE_SECRET_KEY")
 USER_TIMEZONE               <- Sys.getenv("USER_TIMEZONE", unset = "America/Vancouver")
 NGROK_PORT                  <- Sys.getenv("NGROK_PORT", unset = "8100")
 
@@ -70,12 +74,8 @@ server <- function(input, output, session) {
     weight_goal     <- reactiveVal(NULL)
 
     # Plain (non-reactive) environment, not a reactiveVal - shared by reference across all four
-    # metrics_display_server() instances below so their overlapping padded weight-lookback windows share one cache
-    # instead of each independently re-fetching years of mostly-the-same history. See get_weight_data_cached().
-    weight_cache <- new.env()
-    weight_cache$data  <- NULL
-    weight_cache$start <- NULL
-    weight_cache$end   <- NULL
+    # metrics_display_server() instances below so the Supabase cache's per-session sync state is common to every tab.
+    cache_session <- new_cache_session()
     
     # Prefixed with the session token so concurrent sessions can be told apart in the shared shinyapps.io log stream.
     auth_log <- function(text) {
@@ -283,7 +283,7 @@ server <- function(input, output, session) {
                            steps_goal      = steps_goal,
                            exercise_goal   = exercise_goal,
                            weight_goal     = weight_goal,
-                           weight_cache    = weight_cache)
+                           cache_session   = cache_session)
     metrics_display_server("month_metrics",
                            time_frame      = "month",
                            access_token    = access_token,
@@ -293,7 +293,7 @@ server <- function(input, output, session) {
                            steps_goal      = steps_goal,
                            exercise_goal   = exercise_goal,
                            weight_goal     = weight_goal,
-                           weight_cache    = weight_cache)
+                           cache_session   = cache_session)
     metrics_display_server("year_metrics",
                            time_frame      = "year",
                            access_token    = access_token,
@@ -303,7 +303,7 @@ server <- function(input, output, session) {
                            steps_goal      = steps_goal,
                            exercise_goal   = exercise_goal,
                            weight_goal     = weight_goal,
-                           weight_cache    = weight_cache)
+                           cache_session   = cache_session)
     metrics_display_server("custom_metrics",
                            time_frame      = "custom",
                            access_token    = access_token,
@@ -313,7 +313,7 @@ server <- function(input, output, session) {
                            steps_goal      = steps_goal,
                            exercise_goal   = exercise_goal,
                            weight_goal     = weight_goal,
-                           weight_cache    = weight_cache)
+                           cache_session   = cache_session)
     
     # Rebuilds only on login-state change - the popover's own inputs write back into these reactiveVals on
     # every keystroke/click, so depending on them here would tear the open popover down mid-edit.

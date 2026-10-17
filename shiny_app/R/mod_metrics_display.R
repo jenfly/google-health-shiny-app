@@ -24,11 +24,9 @@ WEIGHT_LOOKBACK_PAD_DAYS <- 730
 
 NAV_BUTTON_STYLE <- "padding: 2px 8px; margin-left: 6px;"
 
-# Order metrics are fetched in - see "Progressive loading" section below. Built fresh inside moduleServer() (as
-# `load_stages`, not a top-level constant) rather than here, since the weight stage's closure needs to capture this
-# instance's `weight_cache` parameter - every other stage's fetch only touches global fetch functions, but keeping
-# the whole list in one place (rather than special-casing just weight) keeps "adding a metric is one new entry"
-# true for all of them uniformly.
+# Order metrics are fetched in - see "Progressive loading" section below. Built inside moduleServer() (as
+# `load_stages`, not a top-level constant) rather than here, since each stage's closure captures this instance's
+# `cache_session` parameter.
 
 
 #' Metrics Display Module - UI
@@ -97,13 +95,12 @@ metrics_display_ui <- function(id, time_frame) {
 #' @param steps_goal - reactive expression returning the app-wide daily steps goal (numeric or NULL)
 #' @param exercise_goal - reactive expression returning the app-wide daily exercise minutes goal (numeric or NULL)
 #' @param weight_goal - reactive expression returning the app-wide target weight in lbs (numeric or NULL)
-#' @param weight_cache - a plain (non-reactive) environment with `data`/`start`/`end` fields, shared by reference
-#'   across all four metrics_display_server() instances for one session, created once in app.R - see
-#'   get_weight_data_cached() in google_health_api.R for why this is shared rather than per-instance.
+#' @param cache_session - environment from new_cache_session(), created once in app.R and shared by reference across
+#'   all four metrics_display_server() instances for one session
 #'
 #' @return NULL
 metrics_display_server <- function(id, time_frame, access_token, active_tab, date_range_mode, week_start_day,
-                                    steps_goal, exercise_goal, weight_goal, weight_cache) {
+                                    steps_goal, exercise_goal, weight_goal, cache_session) {
     stopifnot(time_frame %in% METRICS_TIME_FRAMES)
 
     moduleServer(id, function(input, output, session) {
@@ -124,44 +121,68 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             weight_result           = NULL
         )
 
-        # See the top-of-file note on why this is built here rather than as a top-level constant: the weight stage's
-        # closure needs to capture this instance's `weight_cache` parameter. Order controls fetch order - see
-        # "Progressive loading" below. Each entry pairs the internal$*_result field it fills with the fetch to run
+        #' Fetch A Metric Through The Cache
+        #'
+        #' @param metric_name - character, a name in CACHE_METRICS
+        #' @param access_token - character, Google Health API OAuth2 access token
+        #' @param start_date - Date, inclusive
+        #' @param end_date - Date, inclusive
+        #'
+        #' @return tibble - see get_cached_metric()
+        fetch_cached <- function(metric_name, access_token, start_date, end_date) {
+            get_cached_metric(metric_name, cache_session, access_token, start_date, end_date)
+        }
+
+        # See the top-of-file note on why this is built here. Order controls fetch order - see "Progressive loading"
+        # below. Each entry pairs the internal$*_result field it fills with the fetch to run
         # for it; the progressive-loading observer and reset_load_stage() both iterate this list by name rather than
         # hardcoding a stage-by-stage dispatch, so adding a metric is one new entry here. exercise, activity, and
         # exercise_table all key off exercise_data() so they render together with the exercise stage.
         load_stages <- list(
             list(field = "steps_result", fetch = function(access_token, start_date, end_date) {
-                list(data = get_daily_steps(access_token = access_token, start_date = start_date, end_date = end_date))
+                list(data = fetch_cached("steps", access_token, start_date, end_date))
             }),
             list(field = "exercise_result", fetch = function(access_token, start_date, end_date) {
-                list(data = get_exercise_data(access_token = access_token, start_date = start_date, end_date = end_date))
+                list(data = fetch_cached("exercise", access_token, start_date, end_date))
             }),
             list(field = "resting_hr_result", fetch = function(access_token, start_date, end_date) {
-                list(data = get_daily_resting_heart_rate(access_token = access_token, start_date = start_date,
-                                                          end_date = end_date))
+                list(data = fetch_cached("resting_heart_rate", access_token, start_date, end_date))
             }),
             # Zone minutes and zone bpm definitions render together in one box, so they share a stage/fetch rather
             # than forcing an extra round trip.
             list(field = "heart_rate_zones_result", fetch = function(access_token, start_date, end_date) {
-                list(data      = get_daily_time_in_heart_rate_zones(access_token = access_token, start_date = start_date,
-                                                                     end_date = end_date),
-                     zone_defs = get_daily_heart_rate_zone_definitions(access_token = access_token, start_date = start_date,
-                                                                        end_date = end_date))
+                list(data      = fetch_cached("time_in_heart_rate_zones", access_token, start_date, end_date),
+                     zone_defs = fetch_cached("heart_rate_zone_definitions", access_token, start_date, end_date))
             }),
             list(field = "calories_burned_result", fetch = function(access_token, start_date, end_date) {
-                list(data = get_daily_total_calories(access_token = access_token, start_date = start_date,
-                                                     end_date = end_date))
+                list(data = fetch_cached("total_calories", access_token, start_date, end_date))
             }),
             list(field = "sleep_result", fetch = function(access_token, start_date, end_date) {
-                list(data = get_sleep_data(access_token = access_token, start_date = start_date, end_date = end_date))
+                list(data = fetch_cached("sleep_sessions", access_token, start_date, end_date))
             }),
-            # Padded lookback for the fallback value - see WEIGHT_LOOKBACK_PAD_DAYS and get_weight_data_cached().
+            # Padded lookback for the fallback value - see WEIGHT_LOOKBACK_PAD_DAYS.
             list(field = "weight_result", fetch = function(access_token, start_date, end_date) {
-                list(data = get_weight_data_cached(weight_cache, access_token,
-                                                   start_date - days(WEIGHT_LOOKBACK_PAD_DAYS), end_date))
+                list(data = fetch_cached("weight", access_token, start_date - days(WEIGHT_LOOKBACK_PAD_DAYS),
+                                         end_date))
             })
         )
+
+        #' Warn Once Per Session When The Cache Is Unavailable
+        #'    The fetch itself falls back to Google (see get_cached_metric()), so data still loads.
+        #'
+        #' @return NULL
+        notify_cache_failure <- function() {
+            cache_failed <- !is.null(cache_session$failure_message)
+
+            if (cache_failed && !cache_session$alert_shown) {
+                cache_session$alert_shown <- TRUE
+                message(glue("[cache] {cache_session$failure_message}"))
+                showNotification("The data cache is unavailable; loading directly from Google Health (slower).",
+                                 type = "warning", duration = NULL)
+            }
+
+            NULL
+        }
 
         #' Reset Progressive Load State
         #'    Called whenever the selected date range changes.
@@ -302,6 +323,8 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 c(list(ok = TRUE), stage_def$fetch(access_token(), internal$start_date, internal$end_date)),
                 error = function(e) list(ok = FALSE, error = e)
             )
+
+            notify_cache_failure()
 
             if (stage < length(load_stages)) {
                 later(function() {

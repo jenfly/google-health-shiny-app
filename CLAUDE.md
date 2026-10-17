@@ -26,9 +26,10 @@ shiny::runApp("shiny_app", launch.browser = TRUE)
 shiny::runApp("shiny_app", port = 8100, launch.browser = TRUE)
 ```
 
-`.claude/launch.json` runs the app the same way on port 8100. There is no test suite, linter, or package manifest
-(no `renv.lock`/`DESCRIPTION`) in this repo — dependencies are plain `library()` calls at the top of each file, and
-verification is manual (run the app, check the UI).
+`.claude/launch.json` runs the app the same way on port 8100. There is no linter or package manifest (no
+`renv.lock`/`DESCRIPTION`) in this repo — dependencies are plain `library()` calls at the top of each file. The only
+automated checks are standalone scripts in `tests/` (e.g. `Rscript tests/test_supabase_cache.R`); everything else is
+verified manually (run the app, check the UI).
 
 There's a second, throwaway Shiny app at `mock/download_mock_data_app.R`, used only to regenerate the mock CSVs in
 `mock/data/`: it logs in with Google, starts its own ngrok tunnel, fetches a year of real data via the same
@@ -41,8 +42,8 @@ There's a second, throwaway Shiny app at `mock/download_mock_data_app.R`, used o
 local = TRUE)`) — there's no package structure, so add new files to app.R's `source()` block at the top, in
 dependency order (later files assume earlier ones are loaded).
 
-**Config is global variables, not passed arguments.** `app.R` reads `APP_CONFIG`, `USER_TIMEZONE`, and the OAuth env vars
-into bare global variables at the top of the file. Files sourced afterward (`R/google_health_api.R`,
+**Config is global variables, not passed arguments.** `app.R` reads `APP_CONFIG`, `USER_TIMEZONE`, the Supabase env
+vars (`SUPABASE_URL`, `SUPABASE_SECRET_KEY`), and the OAuth env vars into bare global variables at the top of the file. Files sourced afterward (`R/google_health_api.R`,
 `R/oauth.R`, `R/time_utils.R`) reference these as globals rather than receiving them as parameters — each file's
 top-of-file comment documents which globals it expects to already exist. Keep this pattern for new fetchers/helpers
 rather than threading config through function parameters.
@@ -53,6 +54,18 @@ function in `R/google_health_api.R` checks `APP_CONFIG` itself and delegates to 
 return the exact same tibble shape, so `mod_metrics_display.R` never needs to know which mode it's in. When adding a
 new Google Health data type, add both a live fetcher and its offline mock-CSV counterpart together, matching column
 names/types exactly (see the `*_columns_template` tibbles used to guarantee consistent empty-result shape).
+
+**Supabase cache (`R/supabase_client.R`, `R/supabase_cache.R`).** Every metric stage in `mod_metrics_display.R` fetches
+through `get_cached_metric()` instead of calling the `get_*()` fetchers directly. It keeps one contiguous cached date
+range per metric (the `google_health_cache_coverage` table), fetches only the missing earlier days and a 3-day
+late-sync tail from Google, upserts everything before today into the per-metric `google_health_*` tables, and serves
+the requested range from Supabase. Today's rows are held only in `cache_session`, a per-session environment created in
+`app.R` and shared by all four module instances. The tail re-fetch runs at most once per metric per session. Any
+Supabase failure falls back to a live fetch, disables the cache for the rest of the session, and sets
+`cache_session$failure_message` (the module shows one warning). `dev-offline` bypasses the cache. To cache a new
+metric, add a `CACHE_METRICS` entry (fetcher, key columns, column types) and a matching table, then call
+`get_cached_metric()` from its stage. `R/supabase_client.R` is the PostgREST layer (paginated select, chunked upsert,
+delete) and raises `supabase_error` on any failure.
 
 **Auth flow (`R/oauth.R`, `R/session_crypto.R`, `app.R`):** standard OAuth2 code exchange, but the refresh token is
 persisted client-side as an AES-256-CBC-encrypted cookie (`R/session_crypto.R`) rather than server-side session
