@@ -83,20 +83,74 @@ shiny::runApp("shiny_app", launch.browser = T)
 
 # Supabase Cache
 
-Metrics fetched from the Google Health API are cached in Supabase so long date ranges aren't re-fetched from Google
-on every session. The cache lives in the `google_health_*` tables (one per metric, plus
-`google_health_cache_coverage`, which records the date range each metric has cached) of the Supabase project.
+Metrics fetched from the Google Health API are cached in Supabase, so long date ranges aren't re-fetched from Google
+on every session. Each metric has its own table, plus `google_health_cache_coverage`, which records the date range
+each metric has cached.
 
-- **Configuration:** `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `.Renviron` (and in the deployed app's environment
-  variables). The secret key bypasses row level security, so keep it out of source control and out of the browser.
-  RLS is enabled on every cache table with no policies, so the publishable key cannot read or write them.
-- **Behavior:** only date ranges missing from the cache are fetched from Google. The last 3 days of cached data are
-  re-fetched once per session in case a device synced late. Today's data is shown but never stored.
-- **Failure:** if Supabase is unreachable, the app loads straight from Google Health, as it did before the cache, and
-  shows a warning.
+## Setup
+
+1. In the Supabase project's SQL editor, run `supabase/schema.sql`. It creates the `google_health_*` tables and
+   enables row level security (RLS) on each with no policies. The project can be shared with other apps because
+   every table is prefixed `google_health_`.
+2. Create a secret key under the project's **Settings > API Keys** and set `SUPABASE_URL` and `SUPABASE_SECRET_KEY`
+   in `.Renviron` (and in the deployed app's environment variables, see [Deployment](#deployment)). Never commit the
+   key or expose it to the browser.
+3. Backfill the cache (below).
+
+## Backfill
+
+Run the app with `APP_CONFIG=dev-online` (or use the deployed app), open the **Custom** tab, and pick a date range
+from the earliest date you want cached (e.g. Jan 1, 2025) through today. Every metric is fetched from Google once and
+stored, which takes a few minutes; after that, sessions only fetch the days the cache is missing.
+
+Coverage only advances after a metric's rows are stored, so if the backfill is interrupted, load the same range again
+to finish it. To force a metric to be re-fetched from scratch, delete its row from `google_health_cache_coverage`.
+
+## How it works
+
+- **Tables and keys:** the tables store exactly what the fetchers return, with no extra timezone conversion (the
+  fetchers already derive the local `date` in `USER_TIMEZONE`).
+
+  | Metric | Table | Primary key |
+  | --- | --- | --- |
+  | steps | `google_health_steps` | `date` |
+  | exercise | `google_health_exercise` | `date`, `start_time_utc` |
+  | resting heart rate | `google_health_resting_heart_rate` | `date` |
+  | time in heart rate zones | `google_health_time_in_heart_rate_zones` | `date`, `heart_rate_zone` |
+  | total calories | `google_health_total_calories` | `date` |
+  | heart rate zone definitions | `google_health_heart_rate_zone_definitions` | `date`, `heart_rate_zone` |
+  | sleep | `google_health_sleep_sessions` | `date`, `start_time_utc`, `sleep_stage` |
+  | weight | `google_health_weight` | `sample_time_utc` |
+  | coverage | `google_health_cache_coverage` | `metric` |
+
+- **Coverage:** each metric's cached range is one contiguous interval (`covered_from` to `covered_through`). The app
+  always trusts this table, not the min/max of the rows, so a day with no data is distinguishable from a day that was
+  never fetched. A failed Google fetch never advances coverage.
+- **What gets fetched:** only days before the cached range, and a late-sync tail (the last 3 cached days, in case a
+  device synced late, through today). The tail is re-fetched at most once per metric per day in a session, and only
+  when the requested range reaches it. The requested range is then read back from Supabase.
+- **Today:** today's rows are shown but never stored, since the device may still be syncing. They are held in memory
+  for the session.
+- **Writes:** upserts overwrite every column of a row with a matching key. Sleep sessions with no stage breakdown are
+  stored with `sleep_stage = 'UNSTAGED'` (primary key columns can't be null) and returned as NA.
+- **Security:** the app has no Supabase login. It uses the secret key, which bypasses RLS, and access to the app
+  itself is gated by Google OAuth. With RLS enabled and no policies, the publishable key used by other apps on the
+  project cannot read or write these tables.
+- **Failure:** if Supabase is unreachable (including a paused free-tier project), the app loads directly from Google
+  Health for the rest of the session and shows a warning. The cause is logged with a `[cache]` prefix.
 - **Offline:** `dev-offline` never uses the cache.
-- **Tests:** `Rscript tests/test_supabase_cache.R` checks the cache logic against in-memory fakes of Supabase and
-  Google (no network or credentials needed).
+
+## Limitations
+
+- Data that arrives more than 3 days after it was cached isn't refreshed, short of deleting that metric's coverage
+  row.
+- If an exercise or sleep session's start time changes between fetches, the old row stays behind as a stale row.
+- Metrics sync one at a time, in the order the tabs load them.
+
+## Tests
+
+`Rscript tests/test_supabase_cache.R` checks the cache logic against in-memory fakes of Supabase and Google (no
+network or credentials needed).
 
 # Google Health API OAuth Setup
 

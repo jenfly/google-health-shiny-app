@@ -225,6 +225,23 @@ zones_again <- get_cached_metric("time_in_heart_rate_zones", new_cache_session()
 expect("multi-row metric: re-fetch replaces rows without duplicating", NROW(fake_db$google_health_time_in_heart_rate_zones) == 12)
 expect("multi-row metric: refreshed minutes are served", all(zones_again$minutes[zones_again$date == d("2026-10-14")] == c(11, 3)))
 
+# ---- Session spanning midnight ----
+
+reset_world()
+overnight_session <- new_cache_session()
+get_steps(overnight_session, "2026-10-10", "2026-10-16")
+TODAY <- d("2026-10-17")
+fetch_log <- list()
+next_day  <- get_steps(overnight_session, "2026-10-10", "2026-10-17")
+expect("new day in the same session re-syncs the tail through the new today",
+       identical(fetched_ranges(), "2026-10-13..2026-10-17"))
+expect("new day: the previous day is now stored and coverage advanced",
+       (max(fake_db$google_health_steps$date) == d("2026-10-16")) && (fake_db[[COVERAGE_TABLE]]$covered_through == d("2026-10-16")))
+expect("new day: result runs through the new today", same_dates(next_day$date, seq(d("2026-10-10"), TODAY, by = "day")))
+expect("new day: only the new today's rows are held in the session",
+       all(overnight_session$today_rows$steps$date == TODAY))
+TODAY <- d("2026-10-16")
+
 # ---- Key columns that can be NA ----
 
 reset_world()

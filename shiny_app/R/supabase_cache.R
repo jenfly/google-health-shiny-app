@@ -87,8 +87,9 @@ CACHE_METRICS <- list(
 
 #' Create A Cache Session
 #'    Per-session state shared by reference across every metrics_display_server() instance. `coverage`,
-#'    `tail_synced` and `today_rows` are keyed by metric name. `failure_message` holds the first Supabase failure of
-#'    the session, and `alert_shown` records whether the app has surfaced it.
+#'    `tail_synced` (the date the tail was last re-fetched) and `today_rows` are keyed by metric name.
+#'    `failure_message` holds the first Supabase failure of the session, and `alert_shown` records whether the app
+#'    has surfaced it.
 #'
 #' @return environment
 new_cache_session <- function() {
@@ -157,7 +158,7 @@ decode_null_keys <- function(rows, placeholders) {
 #' @param end_date - Date, requested end, inclusive, at most today
 #' @param today - Date, the current local date
 #' @param buffer_days - integer, number of trailing cached days to re-fetch
-#' @param tail_synced - logical, whether the tail was already re-fetched this session
+#' @param tail_synced - logical, whether the tail was already re-fetched today in this session
 #'
 #' @return list - intervals in chronological order, each a list with `start` and `end` Dates; empty if nothing is needed
 compute_fetch_intervals <- function(covered_from, covered_through, start_date, end_date, today, buffer_days,
@@ -260,7 +261,7 @@ sync_interval <- function(metric_name, interval, cache_session, access_token, to
     
     if (interval$end >= today) {
         cache_session$today_rows[[metric_name]] <- filter(fetched_rows, date >= today)
-        cache_session$tail_synced[[metric_name]] <- TRUE
+        cache_session$tail_synced[[metric_name]] <- today
     }
 }
 
@@ -337,7 +338,7 @@ get_cached_metric <- function(metric_name, cache_session, access_token, start_da
                                                     request_end,
                                                     today,
                                                     LATE_SYNC_BUFFER_DAYS,
-                                                    isTRUE(cache_session$tail_synced[[metric_name]]))
+                                                    isTRUE(cache_session$tail_synced[[metric_name]] == today))
             
             for (interval in intervals) {
                 sync_interval(metric_name, interval, cache_session, access_token, today)
