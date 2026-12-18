@@ -24,6 +24,9 @@ WEEK_START_DAYS <- c("Sunday", "Monday")
 CUSTOM_GRANULARITY_DAY_MAX_DAYS  <- 35
 CUSTOM_GRANULARITY_WEEK_MAX_DAYS <- 180
 
+# Joins the start and end dates in the `custom_range` cookie - see format_custom_range_cookie().
+CUSTOM_RANGE_COOKIE_SEPARATOR <- "_"
+
 # Exercise type groupings for the "Activity" value box's summary lines, in display order. Reorder, add, or remove
 # entries here to change the box's lines. The showcase plot stacks by individual raw exercise_type instead - see
 # build_exercise_plot().
@@ -67,12 +70,13 @@ SHOWCASE_WIDTH_FULL_SCREEN <- "100%"
 # viewing a week that starts today) - an explicit width sidesteps that regardless of point count.
 BAR_WIDTH_MS_DAY <- (0.7 * 24 * 60 * 60 * 1000)
 
-# Muted accent colors, one per single-series showcase plot.
+# Muted accent colors, one per showcase plot series.
 PLOT_COLOR_STEPS              <- "#6C8EAD"
 PLOT_COLOR_STEPS_GOAL         <- "#C17767"
 PLOT_COLOR_EXERCISE_GOAL      <- "#B08D57"
 PLOT_COLOR_RESTING_HEART_RATE <- "#B97375"
 PLOT_COLOR_CALORIES_BURNED    <- "#5E8C82"
+PLOT_COLOR_CALORIES_EATEN     <- "#C98B5A"
 PLOT_COLOR_WEIGHT             <- "#7C9473"
 PLOT_COLOR_WEIGHT_GOAL        <- "#8E6C88"
 
@@ -371,6 +375,42 @@ format_date_range <- function(start_date, end_date, time_frame, date_range_mode 
         primary = primary,
         year    = if (show_year) format(end_date, "%Y") else NULL
     )
+}
+
+
+#' Format A Custom Date Range As A Cookie Value
+#'
+#' @param start_date - Date
+#' @param end_date - Date
+#'
+#' @return character - "YYYY-MM-DD_YYYY-MM-DD"
+format_custom_range_cookie <- function(start_date, end_date) {
+    paste(format(start_date, "%Y-%m-%d"), format(end_date, "%Y-%m-%d"), sep = CUSTOM_RANGE_COOKIE_SEPARATOR)
+}
+
+
+#' Parse A Saved Custom Date Range Cookie
+#'    Dates are parsed as plain local calendar dates, with no timezone conversion.
+#'
+#' @param cookie_value - character or NULL, as written by format_custom_range_cookie()
+#'
+#' @return Date vector of length 2 (start, end), or NULL if the value is missing, unparseable, or has start after end
+parse_custom_range_cookie <- function(cookie_value) {
+    if (!is.character(cookie_value) || (length(cookie_value) != 1) || is.na(cookie_value)) {
+        return(NULL)
+    }
+
+    parts <- strsplit(cookie_value, CUSTOM_RANGE_COOKIE_SEPARATOR, fixed = TRUE)[[1]]
+    if ((length(parts) != 2) || !all(grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", parts))) {
+        return(NULL)
+    }
+
+    dates <- as.Date(parts, format = "%Y-%m-%d")
+    if (anyNA(dates) || (dates[1] > dates[2])) {
+        return(NULL)
+    }
+
+    dates
 }
 
 
@@ -775,7 +815,8 @@ build_resting_heart_rate_plot <- function(df, granularity, date_range_mode, peri
 #'    buckets with at least one reading) are plotted, against a pinned full-period x-axis so isolated points still
 #'    land in the right place across gaps. The line uses connectgaps = TRUE so it bridges straight across those gaps
 #'    instead of breaking, rather than implying a 0 lbs reading the way zero-filling would. Draws an optional
-#'    horizontal reference line at weight_goal lbs, omitted if weight_goal is NULL or NA.
+#'    horizontal reference line at weight_goal lbs, omitted if weight_goal is NULL or NA. Weights (daily readings
+#'    and averages alike) are rounded to 1 decimal, the same precision as the Weight value box.
 #'
 #' @param df - tibble with columns `date` and `weight_lbs`, already trimmed to the selected period
 #' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
@@ -796,7 +837,8 @@ build_weight_plot <- function(df, granularity, date_range_mode, period_start, pe
                                      week_start_day, full_screen, axis_font_size,
                                      month_title = "Avg Weight", week_title = "Avg Weight", day_title = "Weight")
 
-    chrome <- showcase_chrome(full_screen, bucketed$plot_title, axis_font_size)
+    weight_values <- round(bucketed$plot_data$value, 1)
+    chrome        <- showcase_chrome(full_screen, bucketed$plot_title, axis_font_size)
 
     goal_shapes <- if (!is.null(weight_goal) && !is.na(weight_goal)) {
         list(
@@ -817,18 +859,18 @@ build_weight_plot <- function(df, granularity, date_range_mode, period_start, pe
 
     # Pad the y-axis range so the goal line never lands exactly on the plot's edge - e.g. if every reading this
     # period is above goal, the goal line would otherwise sit right on top of the x-axis.
-    y_vals <- bucketed$plot_data$value
+    y_vals <- weight_values
     if (!is.null(weight_goal) && !is.na(weight_goal)) {
         y_vals <- c(y_vals, weight_goal)
     }
     y_range <- range(y_vals, na.rm = TRUE)
     y_pad   <- max(diff(y_range) * 0.1, 1)
     y_axis  <- c(showcase_yaxis(full_screen, axis_font_size),
-                list(range = c(y_range[1] - y_pad, y_range[2] + y_pad)))
+                list(range = c(y_range[1] - y_pad, y_range[2] + y_pad), hoverformat = ".1f"))
 
     plot_ly(
         x    = bucketed$x_vals,
-        y    = bucketed$plot_data$value,
+        y    = weight_values,
         type = "scatter",
         mode = "lines+markers",
         name = "Weight",
@@ -987,13 +1029,15 @@ build_heart_rate_zones_plot <- function(df, zone_defs, granularity, date_range_m
 }
 
 
-#' Build Calories Burned Line Plot
-#'    Daily total calories burned at "day" granularity, shown as a line, or avg kcal per day by week/month at
-#'    "week"/"month" granularity - see resolve_plot_granularity(). Missing days/buckets (see
-#'    get_daily_total_calories()) render as gaps rather than 0, matching the resting heart rate plot's treatment of
-#'    NA.
+#' Build Calories Burned And Eaten Line Plot
+#'    Daily calories burned and eaten at "day" granularity, or avg kcal per day by week/month at "week"/"month"
+#'    granularity - see resolve_plot_granularity(). Both series go through the same bucketing, so they share the x
+#'    axis. Missing days/buckets render as gaps rather than 0: burned's fetcher already returns NA for them (see
+#'    get_daily_total_calories()), and eaten has no row for an unlogged day, so it is put on a full daily grid here
+#'    to break the line there too. Week/month averages are taken only over days that have a value.
 #'
-#' @param df - tibble with columns `date` and `total_calories_kcal`
+#' @param burned_df - tibble with columns `date` and `total_calories_kcal`
+#' @param eaten_df - tibble with columns `date` and `calories_eaten_kcal`, one row per logged day (may be empty)
 #' @param granularity - one of "day", "week", "month" - see resolve_plot_granularity()
 #' @param date_range_mode - one of "calendar", "lookback", "custom" (only relevant when granularity is "month") -
 #'   see calc_year_view_months()
@@ -1005,32 +1049,55 @@ build_heart_rate_zones_plot <- function(df, zone_defs, granularity, date_range_m
 #' @param axis_font_size - numeric, this plot's resolved axis font size - see resolve_axis_font_size()
 #'
 #' @return plotly object
-build_calories_burned_plot <- function(df, granularity, date_range_mode, period_start, period_end, week_start_day,
-                                       full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
-    bucketed <- bucket_single_series(df, "total_calories_kcal", granularity, date_range_mode, period_start,
-                                     period_end, week_start_day, full_screen, axis_font_size,
-                                     month_title = "Avg Calories Burned per Day",
-                                     week_title  = "Avg Calories Burned per Day",
-                                     day_title   = "Calories Burned")
+build_calories_plot <- function(burned_df, eaten_df, granularity, date_range_mode, period_start, period_end,
+                                week_start_day, full_screen = FALSE, axis_font_size = PLOT_AXIS_FONT_SIZE) {
+    bucket_calories <- function(df, value_col) {
+        bucket_single_series(df, value_col, granularity, date_range_mode, period_start, period_end, week_start_day,
+                             full_screen, axis_font_size,
+                             month_title = "Avg Calories per Day",
+                             week_title  = "Avg Calories per Day",
+                             day_title   = "Calories")
+    }
 
-    chrome <- showcase_chrome(full_screen, bucketed$plot_title, axis_font_size)
+    if (identical(granularity, "day")) {
+        eaten_df <- tibble(date = seq(period_start, period_end, by = "day")) |>
+            left_join(eaten_df, by = "date")
+    }
 
-    plot_ly(
-        x    = bucketed$x_vals,
-        y    = bucketed$plot_data$value,
-        type = "scatter",
-        mode = "lines+markers",
-        name = "Calories Burned",
-        line   = list(color = PLOT_COLOR_CALORIES_BURNED),
-        marker = list(color = PLOT_COLOR_CALORIES_BURNED, size = 5)
-    ) |>
+    burned <- bucket_calories(burned_df, "total_calories_kcal")
+    eaten  <- bucket_calories(eaten_df, "calories_eaten_kcal")
+    chrome <- showcase_chrome(full_screen, burned$plot_title, axis_font_size)
+
+    plot_ly() |>
+        add_trace(
+            x             = burned$x_vals,
+            y             = burned$plot_data$value,
+            type          = "scatter",
+            mode          = "lines+markers",
+            name          = "Burned",
+            line          = list(color = PLOT_COLOR_CALORIES_BURNED),
+            marker        = list(color = PLOT_COLOR_CALORIES_BURNED, size = 5),
+            hovertemplate = "Burned: %{y:,.0f} kcal<extra></extra>"
+        ) |>
+        add_trace(
+            x             = eaten$x_vals,
+            y             = eaten$plot_data$value,
+            type          = "scatter",
+            mode          = "lines+markers",
+            name          = "Eaten",
+            line          = list(color = PLOT_COLOR_CALORIES_EATEN),
+            marker        = list(color = PLOT_COLOR_CALORIES_EATEN, size = 5),
+            hovertemplate = "Eaten: %{y:,.0f} kcal<extra></extra>"
+        ) |>
         layout(
-            title     = chrome$title,
-            xaxis     = bucketed$x_axis,
-            yaxis     = showcase_yaxis(full_screen, axis_font_size),
-            margin    = chrome$margin,
-            dragmode  = chrome$dragmode,
-            hovermode = chrome$hovermode
+            title      = chrome$title,
+            xaxis      = burned$x_axis,
+            yaxis      = showcase_yaxis(full_screen, axis_font_size),
+            margin     = chrome$margin,
+            dragmode   = chrome$dragmode,
+            hovermode  = chrome$hovermode,
+            showlegend = full_screen,
+            legend     = list(orientation = "h", xanchor = "center", x = 0.5, y = -0.15, yanchor = "top")
         )
 }
 

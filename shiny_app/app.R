@@ -13,6 +13,7 @@ source("R/mock_data.R",           local = T)
 source("R/google_health_api.R",   local = T)
 source("R/supabase_client.R",     local = T)
 source("R/supabase_cache.R",      local = T)
+source("R/food_log.R",            local = T)
 source("R/download_helpers.R",    local = T)
 source("R/metrics_helpers.R",     local = T)
 source("R/mod_metrics_display.R", local = T)
@@ -28,6 +29,7 @@ GOOGLE_HEALTH_AUTH_URL      <- "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_HEALTH_TOKEN_URL     <- "https://oauth2.googleapis.com/token"
 SUPABASE_URL                <- Sys.getenv("SUPABASE_URL")
 SUPABASE_SECRET_KEY         <- Sys.getenv("SUPABASE_SECRET_KEY")
+FOOD_LOG_USER_ID            <- Sys.getenv("FOOD_LOG_USER_ID")
 USER_TIMEZONE               <- Sys.getenv("USER_TIMEZONE", unset = "America/Vancouver")
 NGROK_PORT                  <- Sys.getenv("NGROK_PORT", unset = "8100")
 

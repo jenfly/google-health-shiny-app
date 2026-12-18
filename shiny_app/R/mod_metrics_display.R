@@ -7,6 +7,7 @@ library(purrr)
 library(plotly)
 library(reactable)
 library(later)
+library(cookies)
 
 # Pure calc_*()/build_*()/format_*() helpers and display constants (EXERCISE_TYPE_GROUPS, HEART_RATE_ZONE_ORDER,
 # HEART_RATE_ZONES_TO_EXCLUDE, PLOT_AXIS_FONT_SIZE, SHOWCASE_MARGIN_*, DATE_RANGE_MODES) live in R/metrics_helpers.R.
@@ -14,8 +15,10 @@ library(later)
 # Allowed values for the `time_frame` module parameter.
 METRICS_TIME_FRAMES <- c("week", "month", "year", "custom")
 
-# Default lookback window for the "custom" time frame's date range picker.
+# Default lookback window for the "custom" time frame's date range picker, used until a range is picked and saved in
+# the CUSTOM_RANGE_COOKIE cookie.
 CUSTOM_DEFAULT_MONTHS_BACK <- 3
+CUSTOM_RANGE_COOKIE        <- "custom_range"
 
 # How far before the selected period's start the weight fetch stage reaches back, so the value box can fall back to
 # the most recently logged weight when the period itself has no reading - weight might be logged sporadically, so a
@@ -27,6 +30,17 @@ NAV_BUTTON_STYLE <- "padding: 2px 8px; margin-left: 6px;"
 # Order metrics are fetched in - see "Progressive loading" section below. Built inside moduleServer() (as
 # `load_stages`, not a top-level constant) rather than here, since each stage's closure captures this instance's
 # `cache_session` parameter.
+
+
+#' Load The Custom Tab's Date Range
+#'    The range last picked in the Custom tab, restored from its cookie, or the default range if the cookie is
+#'    missing or invalid. Isolated so a caller's renderUI() doesn't re-render every time any cookie changes.
+#'
+#' @return Date vector of length 2 (start, end), local dates
+load_custom_range <- function() {
+    saved_range <- parse_custom_range_cookie(isolate(get_cookie(CUSTOM_RANGE_COOKIE)))
+    saved_range %||% c((local_today() %m-% months(CUSTOM_DEFAULT_MONTHS_BACK)), local_today())
+}
 
 
 #' Metrics Display Module - UI
@@ -42,11 +56,12 @@ metrics_display_ui <- function(id, time_frame) {
     ns <- NS(id)
     
     range_controls <- if (identical(time_frame, "custom")) {
+        custom_range <- load_custom_range()
         dateRangeInput(
             ns("custom_range"),
             label = NULL,
-            start = (local_today() %m-% months(CUSTOM_DEFAULT_MONTHS_BACK)),
-            end   = local_today()
+            start = custom_range[1],
+            end   = custom_range[2]
         )
     } else {
         div(style = "text-align: right; white-space: nowrap;",
@@ -154,8 +169,11 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 list(data      = fetch_cached("time_in_heart_rate_zones", access_token, start_date, end_date),
                      zone_defs = fetch_cached("heart_rate_zone_definitions", access_token, start_date, end_date))
             }),
+            # Calories eaten comes from the food-log app's own table, not the cache, and never fails the stage - see
+            # get_daily_calories_eaten_or_empty().
             list(field = "calories_burned_result", fetch = function(access_token, start_date, end_date) {
-                list(data = fetch_cached("total_calories", access_token, start_date, end_date))
+                list(data  = fetch_cached("total_calories", access_token, start_date, end_date),
+                     eaten = get_daily_calories_eaten_or_empty(start_date, end_date))
             }),
             list(field = "sleep_result", fetch = function(access_token, start_date, end_date) {
                 list(data = fetch_cached("sleep_sessions", access_token, start_date, end_date))
@@ -210,18 +228,39 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
             resolve_axis_font_size(session$clientData[[paste0("output_", output_id, "_width")]])
         }
 
+        # Starts from the same saved-or-default range metrics_display_ui() rendered the picker with, so the first
+        # fetch already uses the restored range.
         observeEvent(TRUE, {
             if (identical(time_frame, "custom")) {
-                internal$start_date <- (local_today() %m-% months(CUSTOM_DEFAULT_MONTHS_BACK))
+                custom_range        <- load_custom_range()
+                internal$start_date <- custom_range[1]
+                internal$end_date   <- custom_range[2]
             }
         }, once = TRUE)
         
         if (identical(time_frame, "custom")) {
+            # The picker reports its initial (already applied) range too, and again whenever the page content is
+            # re-rendered - only an actual change resets the load and is saved.
             observeEvent(input$custom_range, {
                 req(input$custom_range)
-                internal$start_date <- input$custom_range[1]
-                internal$end_date   <- input$custom_range[2]
+                req(!anyNA(input$custom_range))
+
+                new_start_date <- input$custom_range[1]
+                new_end_date   <- input$custom_range[2]
+                range_changed  <- !isTRUE(new_start_date == internal$start_date) ||
+                    !isTRUE(new_end_date == internal$end_date)
+                req(range_changed)
+
+                internal$start_date <- new_start_date
+                internal$end_date   <- new_end_date
                 reset_load_stage()
+
+                if (new_start_date <= new_end_date) {
+                    set_cookie(CUSTOM_RANGE_COOKIE, format_custom_range_cookie(new_start_date, new_end_date),
+                               expiration = 365)
+                }
+
+                NULL
             })
         } else {
             # Switching between calendar/lookback mode (or first load) resets to today's range in the new mode -
@@ -385,6 +424,16 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                 stop(result$error)
             }
             result$data
+        })
+
+        # One row per day with food-log entries - empty when the food log is unavailable.
+        calories_eaten_data <- reactive({
+            result <- internal$calories_burned_result
+            req(result)
+            if (!result$ok) {
+                stop(result$error)
+            }
+            result$eaten
         })
 
         sleep_data <- reactive({
@@ -643,34 +692,39 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
                                         axis_font_size = plot_axis_font_size("heart_rate_zones_plot"))
         })
 
-        # ---- Calories burned ----
+        # ---- Calories ----
+        # Burned (Google Health) is the box's main value; eaten (food log) is a second line, left out when no day in
+        # the range has entries.
         output$calories_burned <- renderUI({
             if (is.null(internal$calories_burned_result)) {
-                return(build_loading_value_box(session$ns("calories_burned_box"), "Calories Burned"))
+                return(build_loading_value_box(session$ns("calories_burned_box"), "Calories"))
             }
 
-            df <- calories_burned_data()
+            burned_df <- calories_burned_data()
+            eaten_df  <- calories_eaten_data()
             req(internal$start_date)
 
-            if (NROW(df) == 0) {
-                return(build_no_data_value_box(session$ns("calories_burned_box"), "Calories Burned"))
+            burned_days <- sum(!is.na(burned_df$total_calories_kcal))
+            eaten_days  <- NROW(eaten_df)
+
+            if ((burned_days == 0) && (eaten_days == 0)) {
+                return(build_no_data_value_box(session$ns("calories_burned_box"), "Calories"))
             }
 
-            avg_kcal <- round(mean(df$total_calories_kcal, na.rm = TRUE))
-
-            latest_reading <- df |>
-                filter(!is.na(total_calories_kcal)) |>
-                arrange(desc(date)) |>
-                slice(1)
+            avg_burned_label <- if (burned_days > 0) {
+                format(round(mean(burned_df$total_calories_kcal, na.rm = TRUE)), big.mark = ",")
+            } else {
+                "-"
+            }
 
             value_box(
                 id              = session$ns("calories_burned_box"),
-                title           = "Calories Burned",
+                title           = "Calories",
                 value           = HTML(glue(
-                    '{format(avg_kcal, big.mark = ",")}<span class="valuebox-subtext"> kcal/day</span>'
+                    '{avg_burned_label}<span class="valuebox-subtext"> kcal/day</span>'
                 )),
-                if (NROW(latest_reading) > 0) {
-                    glue("{format(round(latest_reading$total_calories_kcal), big.mark = ',')} kcal latest")
+                if (eaten_days > 0) {
+                    glue("{format(round(mean(eaten_df$calories_eaten_kcal)), big.mark = ',')} kcal/day eaten")
                 },
                 showcase        = plotlyOutput(session$ns("calories_burned_plot"), height = "100%"),
                 showcase_layout = showcase_left_center(width                  = SHOWCASE_WIDTH,
@@ -682,14 +736,14 @@ metrics_display_server <- function(id, time_frame, access_token, active_tab, dat
         })
 
         output$calories_burned_plot <- renderPlotly({
-            df <- calories_burned_data()
-            req(df)
-            req(NROW(df) > 0)
+            burned_df <- calories_burned_data()
+            eaten_df  <- calories_eaten_data()
+            req((NROW(burned_df) > 0) || (NROW(eaten_df) > 0))
 
-            build_calories_burned_plot(df, plot_granularity(), month_grid_mode(), internal$start_date,
-                                      current_period_end(), week_start_day(),
-                                      full_screen = isTRUE(input$calories_burned_box_full_screen),
-                                      axis_font_size = plot_axis_font_size("calories_burned_plot"))
+            build_calories_plot(burned_df, eaten_df, plot_granularity(), month_grid_mode(), internal$start_date,
+                                current_period_end(), week_start_day(),
+                                full_screen = isTRUE(input$calories_burned_box_full_screen),
+                                axis_font_size = plot_axis_font_size("calories_burned_plot"))
         })
 
         # ---- Sleep ----

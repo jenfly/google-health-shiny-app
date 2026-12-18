@@ -43,7 +43,7 @@ local = TRUE)`) — there's no package structure, so add new files to app.R's `s
 dependency order (later files assume earlier ones are loaded).
 
 **Config is global variables, not passed arguments.** `app.R` reads `APP_CONFIG`, `USER_TIMEZONE`, the Supabase env
-vars (`SUPABASE_URL`, `SUPABASE_SECRET_KEY`), and the OAuth env vars into bare global variables at the top of the file. Files sourced afterward (`R/google_health_api.R`,
+vars (`SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `FOOD_LOG_USER_ID`), and the OAuth env vars into bare global variables at the top of the file. Files sourced afterward (`R/google_health_api.R`,
 `R/oauth.R`, `R/time_utils.R`) reference these as globals rather than receiving them as parameters — each file's
 top-of-file comment documents which globals it expects to already exist. Keep this pattern for new fetchers/helpers
 rather than threading config through function parameters.
@@ -79,7 +79,7 @@ surface. Access tokens are never persisted — only the refresh token is, and a 
 on every session restore.
 
 **Progressive loading (`mod_metrics_display.R`):** each of the 6 metric boxes (steps, exercise, activity, resting
-heart rate, heart-rate zones, total calories) fetches independently and renders as soon as its own data arrives,
+heart rate, heart-rate zones, calories) fetches independently and renders as soon as its own data arrives,
 rather than the whole card grid staying in spinners until the slowest metric returns. This is a single `observe()`
 keyed on an `internal$load_stage` state field walking through `LOAD_STAGE_*` constants in order, storing each
 stage's `list(ok, data, ...)` result and advancing the stage via `later(delay = 0)` (needed to actually yield the
@@ -88,12 +88,21 @@ here). Fetching is gated on `active_tab()` so a hidden tab doesn't fetch — Shi
 hidden, not observers. Follow this same stage-append pattern when adding a new metric box rather than fetching
 everything eagerly.
 
+**Calories eaten (`R/food_log.R`).** The Calories box's stage also reads calories eaten from the food-log app's
+`entries` table in the same Supabase project, directly with `supabase_select()` (not through the cache), filtered on
+`FOOD_LOG_USER_ID` because the secret key bypasses RLS. It goes through `get_daily_calories_eaten_or_empty()`, which
+turns any failure (or an unset user id) into an empty result, so burned still shows and the cache's failure state is
+never touched. `log_date` is already a local date: parse it with `as.Date()`, never through a timezone. A day with no
+entries has no row (a gap, never 0). In `dev-offline` it reads an optional `calories_eaten.csv` from the mock folder.
+
 **Module instantiation is one module per time frame, not parameterized by a reactive.** `app.R` calls
 `metrics_display_server()` four times (`"week_metrics"`, `"month_metrics"`, `"year_metrics"`, `"custom_metrics"`),
 once per `nav_panel` tab, each a separate module instance with its own `time_frame` baked in at call time — not one
 module instance that reacts to a `time_frame` reactive. App-wide settings (date range mode, week start day,
 steps/exercise goals) are lifted to `app.R`'s server as `reactiveVal`s and passed into every instance; each instance
-keeps its own per-tab state (selected date range, load stage, fetched results) internally.
+keeps its own per-tab state (selected date range, load stage, fetched results) internally. The Custom tab's range
+is saved in a `custom_range` cookie; `load_custom_range()` reads it (or the default) for both the picker's initial
+value and the first fetch, so a restored range is fetched once, not after the default.
 
 **Pure helpers vs. stateful module code.** `R/metrics_helpers.R` holds only pure `calc_*()`/`build_*()`/`format_*()`
 functions and display constants (`EXERCISE_TYPE_GROUPS`, `HEART_RATE_ZONE_ORDER`, `HEART_RATE_ZONE_COLORS`, `PLOT_AXIS_FONT_SIZE`,

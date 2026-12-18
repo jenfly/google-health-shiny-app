@@ -1,7 +1,8 @@
 # Google Health Dashboard
 
 A personal fitness dashboard that gathers steps, exercise, and other data from Google Health (including Fitbit
-devices) into week/month/year/custom trend views, instead of Google Health's day-only snapshot.
+devices) into week/month/year/custom trend views, instead of Google Health's day-only snapshot. The Calories box also
+shows calories eaten from the food-log app (see [Calories Eaten](#calories-eaten-food-log)).
 
 ## Configurations
 
@@ -45,8 +46,8 @@ rsconnect::deployApp(
     appDir  = "shiny_app",
     appName = "google-health-dashboard",
     envVars = c("APP_CONFIG", "GOOGLE_HEALTH_CLIENT_ID", "GOOGLE_HEALTH_CLIENT_SECRET",
-                "GOOGLE_HEALTH_REDIRECT_URI", "GOOGLE_HEALTH_SCOPE",
-                "SESSION_ENCRYPTION_KEY", "USER_TIMEZONE", "SUPABASE_URL", "SUPABASE_SECRET_KEY")
+                "GOOGLE_HEALTH_REDIRECT_URI", "GOOGLE_HEALTH_SCOPE", "SESSION_ENCRYPTION_KEY", 
+                "USER_TIMEZONE", "SUPABASE_URL", "SUPABASE_SECRET_KEY", "FOOD_LOG_USER_ID")
 )
 ```
   On later redeploys where none of these values have changed, `envVars` can be omitted — Connect Cloud keeps
@@ -150,7 +151,25 @@ to finish it. To force a metric to be re-fetched from scratch, delete its row fr
 ## Tests
 
 `Rscript tests/test_supabase_cache.R` checks the cache logic against in-memory fakes of Supabase and Google (no
-network or credentials needed).
+network or credentials needed). `Rscript tests/test_food_log.R` checks the calories eaten read, the Calories and Weight
+plots, and the saved custom range cookie, with Supabase faked.
+
+# Calories Eaten (Food Log)
+
+The Calories box plots calories burned (Google Health) and calories eaten (the food-log app) as two lines, and shows
+the average eaten per day under the burned average. The food-log app writes one row per logged food to the `entries`
+table in the same Supabase project, and the dashboard reads it directly with `SUPABASE_SECRET_KEY` (not through the
+cache).
+
+- The secret key bypasses RLS and can see every user's entries, so the read filters on `FOOD_LOG_USER_ID`, your
+  Supabase user id (**Authentication > Users** in the Supabase dashboard, the UUID in the User UID column). Set it in
+  `.Renviron` and in the deployed app's environment variables.
+- Each day's total is the sum of its entries that aren't soft-deleted (`deleted_at is null`). `log_date` is already
+  the phone's local date, so it is used as is. A day with no entries is unlogged, not 0 kcal: it is a gap in the plot
+  and is left out of the average.
+- If `FOOD_LOG_USER_ID` is unset or the read fails, the box shows calories burned on its own (the failure is logged,
+  with no warning in the app). In `dev-offline`, eaten comes from an optional `calories_eaten.csv` in the mock folder,
+  and is empty without it.
 
 # Google Health API OAuth Setup
 
@@ -207,6 +226,7 @@ SESSION_ENCRYPTION_KEY=<key from step 5>
 USER_TIMEZONE=<your IANA timezone, e.g. America/Vancouver - defaults to America/Vancouver if unset>
 SUPABASE_URL=<project URL, e.g. https://<project-ref>.supabase.co>
 SUPABASE_SECRET_KEY=<secret key (sb_secret_...) from the Supabase project's API Keys settings>
+FOOD_LOG_USER_ID=<your Supabase user id, for calories eaten - see Calories Eaten (Food Log)>
 ```
 
 This file must be in the `shiny_app` folder at the same level as `app.R` to ensure it is bundled in deployment.
@@ -312,6 +332,9 @@ NGROK_PORT=8100
 | `heart_rate_zone_definitions.csv` | `date`, `heart_rate_zone`, `min_bpm`, `max_bpm` |
 | `sleep_sessions.csv` | `date`, `start_time_utc`, `end_time_utc`, `sleep_stage`, `stage_minutes`, `minutes_asleep`, `minutes_awake`, `minutes_in_sleep_period`, `minutes_to_fall_asleep`, `minutes_after_wake_up`, `nap` |
 | `weight.csv` | `date`, `sample_time_utc`, `weight_lbs`, `notes` |
+
+   Optionally, add `calories_eaten.csv` (`date`, `calories_eaten_kcal`, one row per logged day) to show calories eaten
+   offline.
 
 3. The easiest source for real data: run the app once in **online** mode (`deployed` or `dev-online`), log in, and use
    each item in the **Download** dropdown to export a CSV in the exact shape these mock readers expect, and drop it
