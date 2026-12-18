@@ -50,6 +50,10 @@ rsconnect::deployApp(
                 "USER_TIMEZONE", "SUPABASE_URL", "SUPABASE_SECRET_KEY", "FOOD_LOG_USER_ID")
 )
 ```
+  Every variable listed in `envVars` must be set (non-empty) in the session, or Connect Cloud rejects the deploy
+  with an HTTP 422 `secrets[n].value` error (`n` counts from 0 in the order above). That includes `USER_TIMEZONE`,
+  which is optional for local runs but not with this command; set it, or drop it from `envVars` to use the
+  default.
   On later redeploys where none of these values have changed, `envVars` can be omitted — Connect Cloud keeps
   the previously set values.
 - After the first deploy, set a custom subdomain under the app's **Settings > URL** in the Connect Cloud
@@ -223,7 +227,7 @@ GOOGLE_HEALTH_CLIENT_SECRET=<client secret from step 4>
 GOOGLE_HEALTH_REDIRECT_URI=<same redirect URI registered in step 4, trailing slash>
 GOOGLE_HEALTH_SCOPE="https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly https://www.googleapis.com/auth/googlehealth.sleep.readonly"
 SESSION_ENCRYPTION_KEY=<key from step 5>
-USER_TIMEZONE=<your IANA timezone, e.g. America/Vancouver - defaults to America/Vancouver if unset>
+USER_TIMEZONE=<your IANA timezone, e.g. America/Vancouver - required by the deploy command's envVars>
 SUPABASE_URL=<project URL, e.g. https://<project-ref>.supabase.co>
 SUPABASE_SECRET_KEY=<secret key (sb_secret_...) from the Supabase project's API Keys settings>
 FOOD_LOG_USER_ID=<your Supabase user id, for calories eaten - see Calories Eaten (Food Log)>
